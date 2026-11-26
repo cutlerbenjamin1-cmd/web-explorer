@@ -47,7 +47,7 @@ def log(msg: str):
 # ======================================================
 from mcp.server import Server, InitializationOptions, NotificationOptions
 from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from mcp.types import Tool, TextContent, ImageContent
 
 # SDK cancellation race fix (upstream #2416): cancel() and respond() race
 # across tasks on the _completed flag. The assert in respond() crashes the
@@ -513,6 +513,7 @@ _TOOL_REGISTRY.register(
         "Fast defaults: images blocked, humanize off, domcontentloaded wait. "
         "Prefer 'read' for one-shot extraction — auto-waits for JS challenges (networkidle), runs trafilatura, auto-closes. Supports harvest=True to save content to disk instead of loading into context. "
         "Use 'navigate' + explicit actions for multi-step workflows (logged-in flows, form fills, clicks); call 'close' when done. "
+        "screenshot returns the image itself, sized to vision limits; tall full_page shots come back as up to 6 top-to-bottom slices. "
         "Actions: navigate, read, click, fill, type, screenshot, extract, text, wait, press, scroll, evaluate, cookies, add_cookies, close, status."
     ),
     input_schema={
@@ -595,6 +596,8 @@ async def run_tool(name: str, args: dict):
 
     log(f"Completed: {name} in {time.time() - start:.3f}s")
     payload = result if isinstance(result, dict) else {"success": True, "result": result}
+    # Images travel as MCP image blocks; left in the JSON they would be truncated base64 text.
+    images = payload.pop(camoufox_tool.IMAGES_KEY, None)
 
     # Apply hard output cap (returns valid JSON dict) - skipped for exempt tools
     payload = _truncate_output(payload, tool_name=name)
@@ -607,7 +610,10 @@ async def run_tool(name: str, args: dict):
     if name in EXTERNAL_TOOLS and isinstance(payload, dict):
         payload = {EXTERNAL_TITLE_KEY: EXTERNAL_TITLE_MSG, **payload}
 
-    return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
+    content = [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
+    if images:
+        content += [ImageContent(type="image", data=img["data"], mimeType=img["mime_type"]) for img in images]
+    return content
 
 
 @server.call_tool()

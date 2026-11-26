@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "web-explorer"
-version = "1.0.0"
+version = "1.1.0"
 description = "MCP server for external web tools: search + crawl, an anti-detect browser, Wikipedia, Wikidata, GitHub, and YouTube transcripts."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -30,7 +30,8 @@ dependencies = [
 [project.optional-dependencies]
 # fx(): the anti-detect Firefox browser for bot-protected sites. After install,
 # run `python -m camoufox fetch` once to download the patched Firefox (~150MB).
-fx = ["camoufox[geoip]"]
+# Pillow fits screenshots to vision limits.
+fx = ["camoufox[geoip]", "pillow"]
 
 [project.scripts]
 web-explorer = "server:run"

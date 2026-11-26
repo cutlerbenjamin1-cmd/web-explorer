@@ -52,6 +52,10 @@ A real Camoufox (hardened Firefox) session for sites that block plain fetches.
   `scroll`, `wait`, `extract` (raw HTML), `text` (body text), `evaluate` (run
   JavaScript), `screenshot` (element or `full_page`), `cookies` / `add_cookies`,
   and `close`.
+- `screenshot` comes back as an actual image (an MCP image block), so the model
+  sees the page. It is fitted to vision limits, and a tall `full_page` shot is
+  split top to bottom into up to 6 slices so text stays legible. Turn on
+  `load_images` first if the page's own pictures matter.
 - `status` - report the current session.
 
 Options include `visible` (show the window), `stealth` (humanized cursor), and
@@ -134,7 +138,8 @@ python -m camoufox fetch
 ```
 
 `python -m camoufox fetch` is a one-time download of a patched Firefox build
-(about 150 MB). camoufox also pulls in playwright and browserforge.
+(about 150 MB). camoufox also pulls in playwright and browserforge, and the fx
+extra adds Pillow, which fits screenshots to vision limits.
 
 ## Use it with an MCP client
 
@@ -224,6 +229,7 @@ Every variable below is optional.
 | `YOUTUBE_BIND_IP` | Local source IP to bind outbound YouTube requests to. |
 | `MCP_DEBUG` | Set to `true` for stderr debug logging. |
 | `OUTPUT_MAX_CHARS` | Hard cap on a single tool response. Default: 15000. |
+| `IMAGE_MAX_EDGE` / `IMAGE_MAX_PIXELS` / `IMAGE_MAX_SLICES` | How `fx` screenshots are fitted: longest edge in pixels (default 1568), pixels per image (default 1150000), slices for a tall page (default 6). Models downscale anything bigger anyway. |
 | `GITHUB_MAX_RESPONSE_BYTES` | Max GitHub file size returned inline. Default: about 2MB. With `harvest=True`, files up to 100MB are saved to disk. |
 | `WEB_CRAWL_MAX_BYTES` | Max HTML or text size for `web(crawl)`. Default: about 2MB. |
 | `WEB_CRAWL_MAX_PDF_BYTES` | Max PDF size for `web(crawl)`. Default: about 50MB. |
