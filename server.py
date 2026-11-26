@@ -16,6 +16,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import asyncio
+import importlib.util
 import time
 import json
 import logging
@@ -625,9 +626,20 @@ async def call_tool(name: str, args: dict):
 #                         MAIN                         
 # ======================================================
 
+def _preload_fx_native_deps():
+    """Load numpy before serving: on Windows, camoufox's lazy numpy load hangs while the stdin reader thread waits."""
+    if importlib.util.find_spec("camoufox") is None:
+        return
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        pass
+
+
 async def main():
     capabilities = server.get_capabilities(NotificationOptions(), {})
     init = InitializationOptions(server_name="web-explorer", server_version="1.0", capabilities=capabilities)
+    _preload_fx_native_deps()
     log("Starting stdio server...")
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, init)
