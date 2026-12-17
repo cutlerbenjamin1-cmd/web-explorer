@@ -355,7 +355,6 @@ _TOOL_REGISTRY.register(
     func=duckduckgo_search.web,
     description=(
         "Web search and page fetching. Returns {success, results/content, url}. "
-        "Use ONLY after exhausting local sources: retrieve() -> kg(neighbors) -> web. "
         "Actions: 'search' (DuckDuckGo, returns title/url/snippet), 'crawl' (fetch page content). "
         "Set news=true for DDG news endpoint (adds date/source fields). "
         "High context cost - prefer harvest=True to save content to disk instead of loading into context. "
@@ -385,7 +384,7 @@ _TOOL_REGISTRY.register(
 _TOOL_REGISTRY.register(
     name="wiki",
     func=wiki_fetch.wiki,
-    description="Wikipedia lookup. Check memory/KG for known facts first. Actions: search, page. Results cached 1hr.",
+    description="Wikipedia lookup. Actions: search, page. Results cached 1hr.",
     input_schema={
         "type": "object",
         "properties": {
@@ -453,7 +452,7 @@ _TOOL_REGISTRY.register(
         "Use harvest=True to write clean markdown under harvested/youtube/ for RAG ingestion. "
         "Accepts any URL shape (watch, youtu.be, shorts, live, embed) or bare 11-char video_id. "
         "Cached 1hr. Auto-paginates long transcripts; use segment_offset to continue from where the last response ended. "
-        "For long podcasts, prefer harvest=True then retrieve() instead of loading full text into context."
+        "For long podcasts, prefer harvest=True (then read the saved file) or action='search' for a phrase instead of loading the full text into context."
     ),
     input_schema={
         "type": "object",
@@ -493,7 +492,7 @@ _TOOL_REGISTRY.register(
     func=wikidata_query.wikidata_query,
     description=(
         "Wikidata SPARQL queries. Use for structured entity data (people, places, organizations, factual relationships). "
-        "5000 char query limit, 15s timeout, 1000 max results. Consider storing results in KG for reuse."
+        "5000 char query limit, 15s timeout, 1000 max results."
     ),
     input_schema={
         "type": "object",

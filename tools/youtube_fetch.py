@@ -534,7 +534,7 @@ def _format_segments(segments: List[Dict[str, Any]], fmt: str) -> Any:
 # ============================================================
 
 async def _save_harvest(result: Dict[str, Any], harvest_dest: str) -> Optional[str]:
-    """Write a markdown file under Resources/Web/<dest>/ for RAG ingestion."""
+    """Write a markdown file under harvested/<dest>/ (or HARVEST_ROOT) for RAG ingestion."""
     try:
         from tools.harvester import process as harvest_process
     except Exception as exc:
@@ -937,7 +937,7 @@ async def youtube(
         include_metadata: For info action, include metadata in result
         force_ytdlp: Skip primary path, go straight to yt-dlp fallback
         rich_metadata: Use yt-dlp for rich metadata vs fast oEmbed
-        harvest: Write markdown to Resources/Web/<harvest_dest>/ for RAG
+        harvest: Write markdown to harvested/<harvest_dest>/ for RAG
         harvest_dest: Subfolder name (default "youtube/")
         segment_offset: Start from this segment index (0-based) for pagination
         max_segments: Max number of segments to return (default: auto-fits response budget)
@@ -1012,8 +1012,7 @@ async def youtube(
         if harvest_path:
             result["harvested_to"] = harvest_path
         # When harvest=True, strip the inline transcript payload to keep the
-        # MCP response small. Caller has the file path; they can fs(read) it,
-        # or retrieve() it once the corpus is re-embedded.
+        # MCP response small. Caller has the file path and can read it.
         t = result.get("transcript")
         if isinstance(t, dict):
             preview = (t.get("text") or "")[:400]

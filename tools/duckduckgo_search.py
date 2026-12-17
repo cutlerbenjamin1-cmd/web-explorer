@@ -540,8 +540,9 @@ def _ddg_search_sync(query: str) -> List[Dict[str, Any]]:
 
     try:
         with DDGS(timeout=_safe_timeout()) as ddgs:
+            # Positional: older ddgs (9.0.0) names it `keywords`, newer releases `query`.
             for res in ddgs.text(
-                query=query,           # ← Updated parameter name
+                query,
                 region=REGION,
                 safesearch="off",
                 max_results=RESULTS_COUNT,
@@ -576,7 +577,6 @@ def _ddg_news_sync(query: str, timelimit: str = "") -> List[Dict[str, Any]]:
 
     try:
         kwargs: Dict[str, Any] = {
-            "query": query,
             "region": REGION,
             "safesearch": "off",
             "max_results": RESULTS_COUNT,
@@ -585,7 +585,7 @@ def _ddg_news_sync(query: str, timelimit: str = "") -> List[Dict[str, Any]]:
             kwargs["timelimit"] = timelimit
 
         with DDGS(timeout=_safe_timeout()) as ddgs:
-            for res in ddgs.news(**kwargs):
+            for res in ddgs.news(query, **kwargs):
                 url = res.get("url") or ""
                 title = res.get("title") or "No title"
                 snippet = res.get("body") or ""
@@ -769,7 +769,7 @@ async def web(
         max_depth: Max crawl depth (crawl action, default 3)
         timeout_seconds: Request timeout (crawl action, default 15)
         harvest: If True, save content to disk and return metadata only
-        harvest_dest: Subfolder under Resource Docs/harvested/ (required if harvest=True)
+        harvest_dest: Subfolder under harvested/ or HARVEST_ROOT (required if harvest=True)
         news: If True, use DDG news endpoint (returns date/source). Only for search action.
         timelimit: Time filter for news: 'd' (day), 'w' (week), 'm' (month).
     """
