@@ -592,6 +592,7 @@ async def _save_harvest(result: Dict[str, Any], harvest_dest: str) -> Optional[s
             format="md",
             source_tool="youtube",
             filename=f"youtube_{video_id}",
+            is_html=False,
         )
         if isinstance(res, dict) and res.get("success"):
             return res.get("saved_to")

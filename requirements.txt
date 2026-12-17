@@ -15,6 +15,9 @@ trafilatura
 beautifulsoup4
 lxml
 
+# harvest=True: HTML to markdown (1.2 or newer; older releases leave stray quote markers)
+markdownify>=1.2,<2
+
 # youtube transcripts + metadata
 youtube-transcript-api
 yt-dlp

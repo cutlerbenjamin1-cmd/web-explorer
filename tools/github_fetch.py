@@ -452,6 +452,7 @@ async def github_fetch(
             format=fmt,
             source_tool="github",
             filename=path.replace("/", "_").removesuffix(".md").removesuffix(".html").removesuffix(".htm"),
+            is_html=False,  # repository files are saved as they are; a README that opens with <div> is still markdown
         )
 
     page: Dict[str, Any] = {

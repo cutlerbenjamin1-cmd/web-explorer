@@ -294,7 +294,7 @@ async def _fx_read_pdf(
         }
 
     try:
-        pdf_md = await asyncio.to_thread(_pdf_bytes_to_markdown, pdf_bytes, url)
+        pdf_md = await asyncio.to_thread(_pdf_bytes_to_markdown, pdf_bytes, url, not (harvest and harvest_dest))
     except Exception as e:
         return {"success": False, "error": f"fx PDF extraction failed: {e}", "url": url}
 
@@ -313,6 +313,7 @@ async def _fx_read_pdf(
             dest=harvest_dest,
             format="md",
             source_tool="fx",
+            is_html=False,
         )
         if close_after:
             await _close_session()
@@ -383,9 +384,9 @@ async def camoufox_browser(
         load_images: Allow images (needed for screenshots). New sessions only.
         summary: For read, trafilatura summary mode (fast). False = full extraction.
         close_after: For read, auto-close session after extraction (default: True)
-        harvest: For read, save content to Resources/harvested/<harvest_dest>/
-                 and return metadata only (saves context tokens).
-        harvest_dest: Subfolder under Resources/harvested/ (e.g., 'fx/')
+        harvest: For read, save content to harvested/<harvest_dest>/ (or under
+                 HARVEST_ROOT) and return metadata only (saves context tokens).
+        harvest_dest: Subfolder under harvested/ (e.g., 'fx/')
         wait_until: Navigation wait condition. read action auto-upgrades
                     'domcontentloaded' to 'networkidle' so JS challenges
                     (Cloudflare, Reddit verification) have time to resolve.
@@ -476,6 +477,7 @@ async def camoufox_browser(
                     dest=harvest_dest,
                     format="md",
                     source_tool="fx",
+                    is_html=True,
                 )
                 if close_after:
                     await _close_session()

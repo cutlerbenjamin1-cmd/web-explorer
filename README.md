@@ -107,6 +107,13 @@ a large page or transcript into your context window, the content is written to
 `harvested/<harvest_dest>/` as clean markdown and only the file path plus a short
 summary come back. Point `HARVEST_ROOT` at a different directory if you want.
 
+HTML is converted with BeautifulSoup and markdownify. The converter keeps the
+page's main content and drops menus and sidebars, keeps code blocks verbatim
+with their language, rebuilds tables as markdown tables (or as plain blocks when a
+table is only there for layout), and keeps math as TeX (`$...$` and `$$...$$`).
+A saved PDF gets its title and outline headings instead of one heading per page.
+GitHub files and YouTube transcripts are saved as they are.
+
 ## Install
 
 Python 3.10 or newer.

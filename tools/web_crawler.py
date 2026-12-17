@@ -401,30 +401,87 @@ def _is_pdf_response(response, content_bytes: bytes, url: str) -> bool:
     return _is_pdf_url(url)
 
 
-def _pdf_bytes_to_markdown(content_bytes: bytes, url: str) -> str:
+_PDF_LIGATURES = {chr(0xFB00 + i): s for i, s in enumerate(("ff", "fi", "fl", "ffi", "ffl", "st", "st"))}
+_PDF_UNMAPPED = chr(0xFFFD)
+
+
+def _pdf_title(doc, first_lines, url: str) -> str:
+    meta = " ".join(((doc.metadata or {}).get("title") or "").split())
+    junk = re.search(r"(?i)^(untitled|microsoft word|powerpoint|document\d*$)|\.(docx?|indd|pptx?|qxd|dvi|pdf|tex)$", meta)
+    if 4 <= len(meta) <= 200 and not junk:
+        return meta
+    for line in first_lines:
+        line = " ".join(line.split())
+        if 4 <= len(line) <= 150 and re.search(r"[A-Za-z]{3}", line):
+            return line
+    name = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
+    return re.sub(r"(?i)\.pdf$", "", name).replace("_", " ").replace("-", " ").strip() or "PDF document"
+
+
+def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_headings: bool = True) -> str:
     """Convert in-memory PDF bytes to a markdown body string (no frontmatter).
 
-    Uses PyMuPDF. Output is page-segmented with '## Page N' headers.
-    Harvester prepends its own YAML frontmatter on save.
+    Plain page text from PyMuPDF. page_headings=True (reading a PDF in a session)
+    starts each page with '## Page N'. page_headings=False (saving to disk) writes
+    a title and the headings of the PDF outline instead, because a saved file is
+    indexed by its headings and 'Page 218' is not one.
+    This is not the book converter: no tables, no symbol-font mapping.
     """
     import fitz  # PyMuPDF - lazy import
     import unicodedata
 
     doc = fitz.open(stream=content_bytes, filetype="pdf")
     try:
+        outline = {}
+        if not page_headings:
+            try:
+                for level, title, page_no, *_ in doc.get_toc(simple=True):
+                    title = " ".join((title or "").split())
+                    if title and page_no >= 1:
+                        outline.setdefault(page_no, []).append((min(max(level, 1), 5), title))
+            except Exception as e:
+                logger.debug(f"PDF outline not readable for {url}: {e}")
+                outline = {}
         parts = []
+        first_lines = []
         for i, page in enumerate(doc, 1):
             text = page.get_text("text")
-            if not text.strip():
+            if not text.strip() and i not in outline:
                 continue
-            text = unicodedata.normalize("NFKC", text)
-            text = re.sub(r"\x00", "", text)
-            text = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", "", text)
-            text = re.sub(r"-\n(\w)", r"\1", text)
+            # NFC, not NFKC: NFKC rewrites quantities (1½ -> 11⁄2, 10² -> 102)
+            text = unicodedata.normalize("NFC", text)
+            for lig, plain in _PDF_LIGATURES.items():
+                text = text.replace(lig, plain)
+            text = text.replace("\x00", "")
+            # A control character is a glyph of a symbol font with no Unicode map, often a minus
+            # sign or a unit. Mark it; dropping it silently changes numbers.
+            text = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", _PDF_UNMAPPED, text)
+            # Join words hyphenated at a line end. Letters only: '10-\n20' is a range, not '1020'.
+            text = re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", text)
             text = re.sub(r"\n{4,}", "\n\n\n", text)
             text = re.sub(r" {3,}", "  ", text)
-            parts.append(f"\n---\n## Page {i}\n\n{text.strip()}\n")
-        return "".join(parts).strip()
+            text = text.strip()
+            if page_headings:
+                parts.append(f"\n---\n## Page {i}\n\n{text}\n")
+                continue
+            lines = text.split("\n")
+            if not first_lines:
+                first_lines = [ln for ln in lines if ln.strip()][:5]
+            missing = []
+            for level, title in outline.get(i, []):
+                heading = "#" * (level + 1) + " " + title
+                key = re.sub(r"\W+", "", title).casefold()
+                for n, line in enumerate(lines):
+                    if not line.startswith("#") and re.sub(r"\W+", "", line).casefold() == key:
+                        lines[n] = "\n" + heading + "\n"
+                        break
+                else:
+                    missing.append(heading + "\n")
+            parts.append("\n".join(missing + lines).strip() + "\n")
+        if page_headings:
+            return "".join(parts).strip()
+        body = re.sub(r"\n{4,}", "\n\n\n", "\n".join(parts)).strip()
+        return f"# {_pdf_title(doc, first_lines, url)}\n\n{body}" if body else ""
     finally:
         doc.close()
 
@@ -466,7 +523,7 @@ async def web_crawl(
         max_depth: Max crawl depth (unused currently)
         timeout_seconds: Request timeout
         harvest: If True, save content to disk and return metadata only
-        harvest_dest: Subfolder under Resource Docs/harvested/ (e.g., "docs/")
+        harvest_dest: Subfolder under harvested/ or HARVEST_ROOT (e.g., "docs/")
     """
 
     if not isinstance(url, str) or not url.strip():
@@ -547,7 +604,9 @@ async def web_crawl(
             if response.status_code == 200:
                 if is_pdf:
                     try:
-                        pdf_md = await asyncio.to_thread(_pdf_bytes_to_markdown, content_bytes, url)
+                        pdf_md = await asyncio.to_thread(
+                            _pdf_bytes_to_markdown, content_bytes, url, not (harvest and harvest_dest)
+                        )
                     except Exception as e:
                         logger.error(f"[HUMAN] PDF extraction failed for {url}: {e}")
                         return {
@@ -574,6 +633,7 @@ async def web_crawl(
                             dest=harvest_dest,
                             format="md",
                             source_tool="web",
+                            is_html=False,
                         )
                         if harvest_result.get("success"):
                             _CRAWL_CACHE.set(cache_key, harvest_result)
@@ -604,12 +664,20 @@ async def web_crawl(
                     # Harvest mode: save raw HTML to disk, skip extraction
                     if harvest and harvest_dest:
                         from tools.harvester import process as harvest_process
+                        ctype = (response.headers.get("content-type") or "").lower()
+                        if "html" in ctype:
+                            body_is_html = True
+                        elif ctype.startswith(("text/plain", "text/markdown", "text/x-", "application/json")):
+                            body_is_html = False
+                        else:
+                            body_is_html = None  # let the harvester look at the content
                         harvest_result = await harvest_process(
                             content=raw_content,
                             url=url,
                             dest=harvest_dest,
                             format="md",
                             source_tool="web",
+                            is_html=body_is_html,
                         )
                         if harvest_result.get("success"):
                             _CRAWL_CACHE.set(cache_key, harvest_result)

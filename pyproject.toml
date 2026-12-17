@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "web-explorer"
-version = "1.1.0"
+version = "1.2.0"
 description = "MCP server for external web tools: search + crawl, an anti-detect browser, Wikipedia, Wikidata, GitHub, and YouTube transcripts."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,6 +22,7 @@ dependencies = [
     "trafilatura",
     "beautifulsoup4",
     "lxml",
+    "markdownify>=1.2,<2",
     "youtube-transcript-api",
     "yt-dlp",
     "Wikipedia-API",
