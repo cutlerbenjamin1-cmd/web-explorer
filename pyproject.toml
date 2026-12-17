@@ -33,6 +33,8 @@ dependencies = [
 # run `python -m camoufox fetch` once to download the patched Firefox (~150MB).
 # Pillow fits screenshots to vision limits.
 fx = ["camoufox[geoip]", "pillow"]
+# Reading PDFs in web(crawl) and fx(read). PyMuPDF is AGPL-licensed, so it is opt-in.
+pdf = ["PyMuPDF"]
 
 [project.scripts]
 web-explorer = "server:run"

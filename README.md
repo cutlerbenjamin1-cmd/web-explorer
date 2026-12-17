@@ -148,6 +148,16 @@ python -m camoufox fetch
 (about 150 MB). camoufox also pulls in playwright and browserforge, and the fx
 extra adds Pillow, which fits screenshots to vision limits.
 
+### Optional: reading PDFs
+
+`web(crawl)` and `fx(read)` turn PDFs into text with PyMuPDF. PyMuPDF is licensed
+under the AGPL (or commercially by Artifex), so it is not installed by default.
+Without it, a PDF URL returns an error that says what to install.
+
+```
+pip install -r requirements-pdf.txt   # or: pip install "web-explorer[pdf]"
+```
+
 ## Use it with an MCP client
 
 Speaks MCP over stdio. If you installed the package, point your client at the `web-explorer` command:

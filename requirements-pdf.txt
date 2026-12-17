@@ -1,0 +1,11 @@
+# Optional: reading PDFs with web(crawl) and fx(read).
+# Nothing else needs this. Without it a PDF URL returns an error that says what
+# to install.
+#
+# Install:
+#     pip install -r requirements-pdf.txt
+#
+# PyMuPDF is licensed under the AGPL (or commercially by Artifex), which is why
+# it is not a default dependency.
+
+PyMuPDF

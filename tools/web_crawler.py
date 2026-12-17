@@ -427,7 +427,10 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_headings: bool =
     indexed by its headings and 'Page 218' is not one.
     This is not the book converter: no tables, no symbol-font mapping.
     """
-    import fitz  # PyMuPDF - lazy import
+    try:
+        import fitz  # PyMuPDF - lazy import
+    except ImportError:
+        raise RuntimeError('reading PDFs needs PyMuPDF: pip install PyMuPDF (or "web-explorer[pdf]")') from None
     import unicodedata
 
     doc = fitz.open(stream=content_bytes, filetype="pdf")
