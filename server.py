@@ -358,6 +358,8 @@ _TOOL_REGISTRY.register(
         "Actions: 'search' (DuckDuckGo, returns title/url/snippet), 'crawl' (fetch page content). "
         "Set news=true for DDG news endpoint (adds date/source fields). "
         "High context cost - prefer harvest=True to save content to disk instead of loading into context. "
+        "PDF crawls leave out running heads, footers and page numbers; in-session text marks pages as [p. N], a file saved with harvest=True gets a title and the PDF outline as headings; "
+        "pdf_glyph_loss counts characters the PDF has no Unicode for (lost signs, units). "
         "Results cached 20min. For bot-protected sites, use fx tool instead."
     ),
     input_schema={
@@ -371,7 +373,7 @@ _TOOL_REGISTRY.register(
             "url": {"type": "string", "description": "URL to crawl. Required for action='crawl'."},
             "query": {"type": "string", "description": "Search query. Required for action='search'."},
             "summary": {"type": "boolean", "description": "Return summary only (default: true). Set false for full page content."},
-            "timeout_seconds": {"type": "number", "description": "Request timeout. Default: 30."},
+            "timeout_seconds": {"type": "number", "description": "Request timeout for crawl, in seconds. Default: 15."},
             "harvest": {"type": "boolean", "description": "Save content to disk, return metadata only. Saves context tokens."},
             "harvest_dest": {"type": "string", "description": "Subfolder under harvested/ (e.g., 'docs/'). Required if harvest=true."},
             "news": {"type": "boolean", "description": "Use DDG news endpoint instead of web. Returns date/source per result. search action only."},
@@ -511,7 +513,7 @@ _TOOL_REGISTRY.register(
         "Anti-detect Firefox browser. Use when web(crawl) fails due to bot protection (Cloudflare, Datadome, Reddit verification). "
         "Persistent profile at data/fx_profile/: cookies, localStorage, and solved Cloudflare challenges survive MCP reboots. "
         "Fast defaults: images blocked, humanize off, domcontentloaded wait. "
-        "Prefer 'read' for one-shot extraction — auto-waits for JS challenges (networkidle), runs trafilatura, auto-closes. Supports harvest=True to save content to disk instead of loading into context. "
+        "Prefer 'read' for one-shot extraction: it auto-waits for JS challenges (networkidle), runs trafilatura and auto-closes. Supports harvest=True to save content to disk instead of loading into context. "
         "Use 'navigate' + explicit actions for multi-step workflows (logged-in flows, form fills, clicks); call 'close' when done. "
         "screenshot returns the image itself, sized to vision limits; tall full_page shots come back as up to 6 top-to-bottom slices. "
         "Actions: navigate, read, click, fill, type, screenshot, extract, text, wait, press, scroll, evaluate, cookies, add_cookies, close, status."
@@ -533,7 +535,7 @@ _TOOL_REGISTRY.register(
             "load_images": {"type": "boolean", "description": "Allow images to load. Needed for screenshots with visuals. Only affects new sessions. Default: false."},
             "summary": {"type": "boolean", "description": "For read action: trafilatura summary mode (fast, ~5KB cap). False = full extraction (~15KB). Default: true."},
             "close_after": {"type": "boolean", "description": "For read action: auto-close session after extraction. Default: true."},
-            "harvest": {"type": "boolean", "description": "For read action: save raw HTML to harvested/<harvest_dest>/ (converted to markdown by harvester). Saves context tokens."},
+            "harvest": {"type": "boolean", "description": "For read action: convert the page (or PDF) to markdown and save it under harvested/<harvest_dest>/; returns metadata only. Saves context tokens."},
             "harvest_dest": {"type": "string", "description": "For read action: subfolder under harvested/ (e.g., 'fx/'). Required when harvest=true."},
             "full_page": {"type": "boolean", "description": "Full page screenshot (default: false)"},
             "state": {"type": "string", "enum": ["visible", "hidden", "attached", "detached"], "description": "Wait state for wait action"},
