@@ -479,6 +479,15 @@ def _pdf_space_codes(lines) -> dict:
     return table
 
 
+def _fitz():
+    """PyMuPDF under its own name pymupdf (since 1.24.3; 2.x deprecates the old name fitz), else as fitz."""
+    try:
+        import pymupdf
+    except ImportError:
+        import fitz as pymupdf
+    return pymupdf
+
+
 def _pdf_read_pages(doc) -> list:
     """Per page: (page number, width, height, lines) with lines in content order as
     (text, baseline y, x0, x1, 'h' horizontal / 'v' vertical / '' other direction).
@@ -486,7 +495,7 @@ def _pdf_read_pages(doc) -> list:
     The line texts joined with newlines are what page.get_text("text") returns, except that
     a control code found to be a font's word space (_pdf_space_codes) reads as a space.
     """
-    import fitz  # PyMuPDF - lazy import
+    fitz = _fitz()
 
     pages = []
     for pno, page in enumerate(doc, 1):
@@ -704,7 +713,7 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_markers: bool = 
     This is not the book converter: no tables, no symbol-font mapping, no OCR.
     """
     try:
-        import fitz  # PyMuPDF - lazy import
+        fitz = _fitz()
     except ImportError:
         raise RuntimeError('reading PDFs needs PyMuPDF: pip install PyMuPDF (or "web-explorer[pdf]")') from None
     import unicodedata
