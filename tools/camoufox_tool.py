@@ -325,7 +325,7 @@ async def _fx_read_pdf(
     preview_cap = 5000 if summary else 15000
     preview = pdf_md[:preview_cap]
     if len(pdf_md) > preview_cap:
-        preview += f"\n\n[...{len(pdf_md) - preview_cap:,} chars omitted — use harvest=True to save full PDF to disk...]"
+        preview += f"\n\n[...{len(pdf_md) - preview_cap:,} chars omitted. Use harvest=True to save the full PDF to disk.]"
     result = {
         "success": True,
         "url": url,

@@ -410,6 +410,7 @@ _PDF_PUA = f"{chr(0xE000)}-{chr(0xF8FF)}{chr(0xF0000)}-{chr(0x10FFFD)}"
 _PDF_PRIVATE_USE_RE = re.compile(f"[{_PDF_PUA}]")
 _PDF_PUA_BULLET_RE = re.compile(rf"(?m)^[ \t]*[{_PDF_PUA}](?=\s|$)")
 _PDF_GLYPH_WARN_AT = 5
+_PDF_SPACE_MIN = 20      # places with text on both sides before a control code can be judged a word space
 
 _FURNITURE_BAND = 0.12   # share of the page height from the top or bottom edge
 _FURNITURE_ROWS = 4      # text rows from each edge
@@ -430,11 +431,60 @@ def _roman_value(s: str) -> int:
     return total
 
 
+def _pdf_space_codes(lines) -> dict:
+    """{font name: str.translate table} for the control codes that stand for a font's word space.
+
+    `lines` holds each text line as a list of (font name, span text). A font whose space glyph
+    has no Unicode map gives its glyph code instead: U+0003 in the 2025 AP course guides
+    ('stands\\x03for\\x03clarity'). Judged per font and code, over the spans that hold the code:
+    the font's most common control code, seen with text on both sides _PDF_SPACE_MIN+ times
+    and then between two letters (or a letter and a punctuation mark) in 90% of those places,
+    next to a digit in at most 5% of all places, once per 15 letters or more often, in spans
+    with almost no real spaces. A lost minus, degree, micro or ohm sits next to digits or alone
+    in a symbol-font span; a lost ligature, hyphen or apostrophe sits among real spaces. Those
+    stay marked.
+    """
+    def word_side(ch):
+        return bool(ch) and not (ch.isspace() or ch.isdigit() or ch == _PDF_UNMAPPED or _PDF_CONTROL_RE.match(ch))
+
+    stats = {}
+    for spans in lines:
+        text = "".join(t for _, t in spans)
+        pos = 0
+        for font, t in spans:
+            counted = set()
+            for m in _PDF_CONTROL_RE.finditer(t):
+                st = stats.setdefault((font, m.group()), Counter())
+                if m.group() not in counted:
+                    counted.add(m.group())
+                    st["letters"] += sum(ch.isalpha() for ch in t)
+                    st["spaces"] += t.count(" ")
+                i = pos + m.start()
+                before, after = text[i - 1:i], text[i + 1:i + 2]
+                st["places"] += 1
+                if before and after:
+                    st["inner"] += 1
+                    if word_side(before) and word_side(after) and (before.isalpha() or after.isalpha()):
+                        st["joins"] += 1
+                if before.isdigit() or after.isdigit():
+                    st["digits"] += 1
+            pos += len(t)
+    table = {}
+    for (font, code), st in stats.items():
+        n = st["places"]
+        rival = max((s["places"] for (f, c), s in stats.items() if f == font and c != code), default=0)
+        if (n > rival and st["inner"] >= _PDF_SPACE_MIN and st["joins"] >= 0.9 * st["inner"]
+                and st["digits"] <= 0.05 * n and st["letters"] <= 15 * n and st["spaces"] * 10 <= n):
+            table.setdefault(font, {})[ord(code)] = " "
+    return table
+
+
 def _pdf_read_pages(doc) -> list:
     """Per page: (page number, width, height, lines) with lines in content order as
     (text, baseline y, x0, x1, 'h' horizontal / 'v' vertical / '' other direction).
 
-    The line texts joined with newlines are what page.get_text("text") returns.
+    The line texts joined with newlines are what page.get_text("text") returns, except that
+    a control code found to be a font's word space (_pdf_space_codes) reads as a space.
     """
     import fitz  # PyMuPDF - lazy import
 
@@ -449,9 +499,12 @@ def _pdf_read_pages(doc) -> list:
                 x0, _, x1, y1 = line["bbox"]
                 base = spans[0]["origin"][1] if spans else y1
                 kind = "h" if line["dir"][0] > 0.99 else "v" if abs(line["dir"][0]) < 0.01 else ""
-                lines.append(("".join(s["text"] for s in spans), base, x0, x1, kind))
+                lines.append(([(s["font"], s["text"]) for s in spans], base, x0, x1, kind))
         pages.append((pno, page.rect.width, page.rect.height, lines))
-    return pages
+    spaces = _pdf_space_codes(line[0] for _, _, _, lines in pages for line in lines)
+    return [(pno, width, height, [("".join(t.translate(spaces[f]) if f in spaces else t for f, t in spans), *rest)
+                                  for spans, *rest in lines])
+            for pno, width, height, lines in pages]
 
 
 def _pdf_line_key(text: str, pno: int, offsets=(), literal=frozenset()) -> str:
@@ -683,8 +736,8 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_markers: bool = 
             # A control character is a glyph of a symbol font with no Unicode map, often a minus
             # sign or a unit. Mark it; dropping it silently changes numbers.
             text = _PDF_CONTROL_RE.sub(_PDF_UNMAPPED, text)
-            # Join words hyphenated at a line end. Letters only: '10-\n20' is a range, not '1020'.
-            text = re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", text)
+            # Join words hyphenated at a line end, with '-' or a soft hyphen. Letters only: '10-\n20' is a range, not '1020'.
+            text = re.sub(r"(?<=[a-z])[-\u00ad]\n(?=[a-z])", "", text)
             text = re.sub(r"\n{4,}", "\n\n\n", text)
             text = re.sub(r" {3,}", "  ", text)
             text = text.strip()
@@ -873,7 +926,7 @@ async def web_crawl(
                     preview_cap = 5000 if summary else 15000
                     preview = pdf_md[:preview_cap]
                     if len(pdf_md) > preview_cap:
-                        preview += f"\n\n[...{len(pdf_md) - preview_cap:,} chars omitted — use harvest=True to save full PDF to disk...]"
+                        preview += f"\n\n[...{len(pdf_md) - preview_cap:,} chars omitted. Use harvest=True to save the full PDF to disk.]"
                     result = {
                         "success": True,
                         "url": url,
