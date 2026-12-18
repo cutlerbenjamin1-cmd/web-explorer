@@ -1413,11 +1413,11 @@ async def process(
         Dict with: success, saved_to, title, size_bytes, source_url, source_tool
     """
     try:
-        # Validate dest - no path traversal
-        if ".." in dest or dest.startswith("/") or dest.startswith("\\"):
+        # A drive (C:\x, C:x) would replace HARVEST_BASE in the join below, like an absolute path.
+        if ".." in dest or dest.startswith(("/", "\\")) or Path(dest).drive:
             return {
                 "success": False,
-                "error": f"Invalid dest path: {dest}"
+                "error": f"Invalid dest path: {dest} (give a relative folder, without '..' or a drive)"
             }
 
         dest = dest.strip("/\\")
