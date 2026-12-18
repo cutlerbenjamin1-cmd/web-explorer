@@ -10,7 +10,8 @@ import httpx
 import re
 from html.parser import HTMLParser
 
-from collections import OrderedDict
+from bisect import bisect_left, bisect_right
+from collections import Counter, OrderedDict
 import tools.rate_limit as rate_limit
 
 logger = logging.getLogger(__name__)
@@ -403,6 +404,227 @@ def _is_pdf_response(response, content_bytes: bytes, url: str) -> bool:
 
 _PDF_LIGATURES = {chr(0xFB00 + i): s for i, s in enumerate(("ff", "fi", "fl", "ffi", "ffl", "st", "st"))}
 _PDF_UNMAPPED = chr(0xFFFD)
+# C0 and C1 controls in PDF text are glyphs with no Unicode map
+_PDF_CONTROL_RE = re.compile(r"[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_PDF_PUA = f"{chr(0xE000)}-{chr(0xF8FF)}{chr(0xF0000)}-{chr(0x10FFFD)}"
+_PDF_PRIVATE_USE_RE = re.compile(f"[{_PDF_PUA}]")
+_PDF_PUA_BULLET_RE = re.compile(rf"(?m)^[ \t]*[{_PDF_PUA}](?=\s|$)")
+_PDF_GLYPH_WARN_AT = 5
+
+_FURNITURE_BAND = 0.12   # share of the page height from the top or bottom edge
+_FURNITURE_ROWS = 4      # text rows from each edge
+_FURNITURE_TOL = 2.0     # points; a running head sits at the same height on every page
+_FURNITURE_MIN_PAGES = 3
+_FURNITURE_MIN_RUN = 5   # pages, for text with no page number that repeats on less than half the document
+_PDF_NUM = "\x00"        # page number in a line key
+_ROMAN_RE = re.compile(r"^(?=[ivxlcdm]+$)m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$")
+_ROMAN_VALUES = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+_PAGE_NUMBER_LINE_RE = re.compile(r"^\W*(?:page|pg|p)?\W*\x00(?:\W*(?:of|/)\W*\d+)?\W*$")
+
+
+def _roman_value(s: str) -> int:
+    total = 0
+    for a, b in zip(s, s[1:] + " "):
+        v = _ROMAN_VALUES[a]
+        total += -v if _ROMAN_VALUES.get(b, 0) > v else v
+    return total
+
+
+def _pdf_read_pages(doc) -> list:
+    """Per page: (page number, width, height, lines) with lines in content order as
+    (text, baseline y, x0, x1, 'h' horizontal / 'v' vertical / '' other direction).
+
+    The line texts joined with newlines are what page.get_text("text") returns.
+    """
+    import fitz  # PyMuPDF - lazy import
+
+    pages = []
+    for pno, page in enumerate(doc, 1):
+        lines = []
+        for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]:
+            if block.get("type") != 0:
+                continue
+            for line in block["lines"]:
+                spans = line["spans"]
+                x0, _, x1, y1 = line["bbox"]
+                base = spans[0]["origin"][1] if spans else y1
+                kind = "h" if line["dir"][0] > 0.99 else "v" if abs(line["dir"][0]) < 0.01 else ""
+                lines.append(("".join(s["text"] for s in spans), base, x0, x1, kind))
+        pages.append((pno, page.rect.width, page.rect.height, lines))
+    return pages
+
+
+def _pdf_line_key(text: str, pno: int, offsets=(), literal=frozenset()) -> str:
+    """A line's text for repeat detection: spacing and case folded, its page number as _PDF_NUM.
+
+    Text in `literal` (repeated as it is) keeps its digits; otherwise the first number that
+    tracks the page (number - pno in offsets) is the page number.
+    """
+    s = " ".join(text.replace(_PDF_NUM, "").split()).casefold()
+    if s in literal or not offsets:
+        return s
+    if _ROMAN_RE.match(s):
+        return _PDF_NUM if _roman_value(s) - pno in offsets else s
+    for m in re.finditer(r"\d+", s):
+        if len(m.group()) <= 5 and int(m.group()) - pno in offsets:
+            return s[:m.start()] + _PDF_NUM + s[m.end():]
+    return s
+
+
+def _pdf_group_key(key: str) -> str:
+    return " ".join(key.replace(_PDF_NUM, " ").split())
+
+
+def _pdf_furniture(pages: list, outline: dict) -> set:
+    """(page, line index) of the running heads, footers and page numbers to leave out.
+
+    Candidates sit in the first _FURNITURE_ROWS text rows from a page edge (top, bottom, or
+    the side for rotated margin text), within _FURNITURE_BAND of the page size from it.
+    A printed page number is a number whose offset from the page index holds on a run of 3+
+    pages (gaps of at most 2). A candidate text (page number aside) at the same place on 3+
+    pages and on half the pages of its run (odd or even pages only, for heads that alternate)
+    is furniture. Text without a page number that is on less than half the document needs
+    _FURNITURE_MIN_RUN pages; a single plain word or number (Note, Example, a table cell)
+    must be near that edge on half the document. A line that holds only a page number needs
+    the same place on 3+ pages. A line goes only when every line of its row is furniture,
+    and its first copy stays: only repeats are dropped, plus lines that hold only a page number.
+    A line that matches an outline heading of its own page always stays.
+    """
+    lines_of = {pno: lines for pno, _, _, lines in pages}
+    text_pages = [pno for pno, _, _, lines in pages if any(ln[0].strip() for ln in lines)]
+    by_parity = ([p for p in text_pages if p % 2 == 0], [p for p in text_pages if p % 2 == 1])
+
+    def share(pnos, whole_document=False):
+        pool = by_parity[pnos[0] % 2] if len({p % 2 for p in pnos}) == 1 else text_pages
+        span = len(pool) if whole_document else bisect_right(pool, pnos[-1]) - bisect_left(pool, pnos[0])
+        return len(pnos) / max(span, 1)
+
+    cands, rows, row_of = [], {}, {}
+    for pno, width, height, lines in pages:
+        for edge in range(4):  # top, bottom, left, right
+            near = []
+            for n, (text, base, x0, x1, kind) in enumerate(lines):
+                if kind == ("h" if edge < 2 else "v") and text.strip():
+                    pos = (base, height - base, x0, width - x1)[edge]
+                    if 0 <= pos <= (height if edge < 2 else width) * _FURNITURE_BAND:
+                        near.append((pos, n))
+            row, row_start = 0, None
+            for pos, n in sorted(near):
+                if row_start is None or pos - row_start > _FURNITURE_TOL:
+                    row, row_start = row + 1, pos
+                if row > _FURNITURE_ROWS:
+                    break
+                cands.append((pno, n, edge, pos))
+                rows.setdefault((pno, edge, row), []).append(n)
+                row_of[(pno, n)] = (pno, edge, row)
+    if not cands:
+        return set()
+
+    pages_by_offset = {}
+    for pno, n, _, _ in cands:
+        s = " ".join(lines_of[pno][n][0].split()).casefold()
+        nums = [_roman_value(s)] if _ROMAN_RE.match(s) else [int(d) for d in re.findall(r"\d+", s) if len(d) <= 5]
+        for num in nums:
+            pages_by_offset.setdefault(num - pno, set()).add(pno)
+    index = {p: i for i, p in enumerate(text_pages)}
+    offsets = {}
+    for off, ps in pages_by_offset.items():
+        runs = []
+        for p in sorted(ps):
+            if runs and index[p] - index[runs[-1][-1]] <= 2:
+                runs[-1].append(p)
+            else:
+                runs.append([p])
+        for run in runs:
+            if len(run) >= _FURNITURE_MIN_PAGES:
+                for p in run:
+                    offsets.setdefault(p, set()).add(off)
+
+    pages_by_text = {}
+    for pno, n, edge, _ in cands:
+        pages_by_text.setdefault((edge, _pdf_line_key(lines_of[pno][n][0], pno)), set()).add(pno)
+    literal = {}
+    for (edge, s), ps in pages_by_text.items():
+        if len(ps) >= _FURNITURE_MIN_PAGES:
+            literal.setdefault(edge, set()).add(s)
+
+    groups, keys = {}, {}
+    for pno, n, edge, pos in cands:
+        key = keys[(pno, n)] = _pdf_line_key(lines_of[pno][n][0], pno, offsets.get(pno, ()), literal.get(edge, ()))
+        group = groups.setdefault((edge, _pdf_group_key(key)), [[], False, True])
+        group[0].append((pos, pno, n))
+        group[1] = group[1] or _PDF_NUM in key
+        group[2] = group[2] and bool(_PAGE_NUMBER_LINE_RE.match(key))
+
+    furniture = set()
+    for (_, gkey), (items, numbered, page_number_only) in groups.items():
+        if len(items) < _FURNITURE_MIN_PAGES:
+            continue
+        word_share = share(sorted({p for _, p, _ in items}), True)
+        clusters, cluster = [], []
+        for item in sorted(items):
+            if cluster and item[0] - cluster[0][0] > _FURNITURE_TOL:
+                clusters.append(cluster)
+                cluster = []
+            cluster.append(item)
+        clusters.append(cluster)
+        for cluster in clusters:
+            pnos = sorted({p for _, p, _ in cluster})
+            if len(pnos) < _FURNITURE_MIN_PAGES or (share(pnos) < 0.5 and not page_number_only):
+                continue
+            if not numbered and re.fullmatch(r"[^\W\d_]+|[\d\W_]+", gkey) and word_share < 0.5:
+                continue
+            if not numbered and len(pnos) < _FURNITURE_MIN_RUN and share(pnos, True) < 0.5:
+                continue
+            furniture.update((p, n) for _, p, n in cluster)
+    furniture = {ln for ln in furniture if all((ln[0], m) in furniture for m in rows[row_of[ln]])}
+
+    drop, seen = set(), set()
+    for pno, _, _, lines in pages:
+        headings = {k for _, title in outline.get(pno, []) if (k := re.sub(r"\W+", "", title).casefold())}
+        for n, line in enumerate(lines):
+            if not line[0].strip():
+                continue
+            key = keys.get((pno, n)) or _pdf_line_key(line[0], pno, offsets.get(pno, ()))
+            gkey = _pdf_group_key(key)
+            if (pno, n) in furniture and re.sub(r"\W+", "", line[0]).casefold() not in headings:
+                if gkey in seen or _PAGE_NUMBER_LINE_RE.match(key):
+                    drop.add((pno, n))
+                    continue
+            seen.add(gkey)
+    return drop
+
+
+def _pdf_glyph_report(markdown: str) -> Optional[Dict[str, Any]]:
+    """Characters the PDF text layer could not map to Unicode, or None when there are none.
+
+    U+FFFD (it also stands in for control characters) and private-use code points come from
+    fonts without a Unicode map: minus signs, units, math, bullets, even word spaces. A
+    private-use character alone at the start of a line is a bullet; the rest add a warning
+    from _PDF_GLYPH_WARN_AT on.
+    """
+    unmapped = markdown.count(_PDF_UNMAPPED)
+    private = _PDF_PRIVATE_USE_RE.findall(markdown)
+    if not unmapped and not private:
+        return None
+    bullets = len(_PDF_PUA_BULLET_RE.findall(markdown))
+    counts = Counter(private)
+    if unmapped:
+        counts[_PDF_UNMAPPED] = unmapped
+    report = {
+        "unmapped_chars": unmapped,
+        "private_use_chars": len(private),
+        "private_use_bullets": bullets,
+        "most_common": [f"U+{ord(c):04X} x{n}" for c, n in counts.most_common(5)],
+    }
+    lost = unmapped + len(private) - bullets
+    if lost >= _PDF_GLYPH_WARN_AT:
+        report["warning"] = (
+            f"{lost} characters have no Unicode mapping in the PDF text layer (bullets not counted). "
+            "Signs and units (minus, degree, micro, ohm), math symbols or word spaces may be missing "
+            "or shown as U+FFFD: check numbers and units against the PDF."
+        )
+    return report
 
 
 def _pdf_title(doc, first_lines, url: str) -> str:
@@ -418,14 +640,15 @@ def _pdf_title(doc, first_lines, url: str) -> str:
     return re.sub(r"(?i)\.pdf$", "", name).replace("_", " ").replace("-", " ").strip() or "PDF document"
 
 
-def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_headings: bool = True) -> str:
+def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_markers: bool = True) -> str:
     """Convert in-memory PDF bytes to a markdown body string (no frontmatter).
 
-    Plain page text from PyMuPDF. page_headings=True (reading a PDF in a session)
-    starts each page with '## Page N'. page_headings=False (saving to disk) writes
-    a title and the headings of the PDF outline instead, because a saved file is
-    indexed by its headings and 'Page 218' is not one.
-    This is not the book converter: no tables, no symbol-font mapping.
+    Plain page text from PyMuPDF without running heads, footers and page numbers
+    (_pdf_furniture). page_markers=True (reading a PDF in a session) starts each page
+    with a '[p. N]' line, which is not a heading. page_markers=False (saving to disk)
+    writes a title and the headings of the PDF outline instead, because a saved file
+    is indexed by its headings and 'Page 218' is not one.
+    This is not the book converter: no tables, no symbol-font mapping, no OCR.
     """
     try:
         import fitz  # PyMuPDF - lazy import
@@ -436,20 +659,21 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_headings: bool =
     doc = fitz.open(stream=content_bytes, filetype="pdf")
     try:
         outline = {}
-        if not page_headings:
-            try:
-                for level, title, page_no, *_ in doc.get_toc(simple=True):
-                    title = " ".join((title or "").split())
-                    if title and page_no >= 1:
-                        outline.setdefault(page_no, []).append((min(max(level, 1), 5), title))
-            except Exception as e:
-                logger.debug(f"PDF outline not readable for {url}: {e}")
-                outline = {}
+        try:
+            for level, title, page_no, *_ in doc.get_toc(simple=True):
+                title = " ".join((title or "").split())
+                if title and page_no >= 1:
+                    outline.setdefault(page_no, []).append((min(max(level, 1), 5), title))
+        except Exception as e:
+            logger.debug(f"PDF outline not readable for {url}: {e}")
+            outline = {}
+        pages = _pdf_read_pages(doc)
+        drop = _pdf_furniture(pages, outline)
         parts = []
         first_lines = []
-        for i, page in enumerate(doc, 1):
-            text = page.get_text("text")
-            if not text.strip() and i not in outline:
+        for i, _, _, lines in pages:
+            text = "".join(line[0] + "\n" for n, line in enumerate(lines) if (i, n) not in drop)
+            if not text.strip() and (page_markers or i not in outline):
                 continue
             # NFC, not NFKC: NFKC rewrites quantities (1½ -> 11⁄2, 10² -> 102)
             text = unicodedata.normalize("NFC", text)
@@ -458,14 +682,14 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_headings: bool =
             text = text.replace("\x00", "")
             # A control character is a glyph of a symbol font with no Unicode map, often a minus
             # sign or a unit. Mark it; dropping it silently changes numbers.
-            text = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", _PDF_UNMAPPED, text)
+            text = _PDF_CONTROL_RE.sub(_PDF_UNMAPPED, text)
             # Join words hyphenated at a line end. Letters only: '10-\n20' is a range, not '1020'.
             text = re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", text)
             text = re.sub(r"\n{4,}", "\n\n\n", text)
             text = re.sub(r" {3,}", "  ", text)
             text = text.strip()
-            if page_headings:
-                parts.append(f"\n---\n## Page {i}\n\n{text}\n")
+            if page_markers:
+                parts.append(f"[p. {i}]\n\n{text}\n")
                 continue
             lines = text.split("\n")
             if not first_lines:
@@ -481,8 +705,8 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_headings: bool =
                 else:
                     missing.append(heading + "\n")
             parts.append("\n".join(missing + lines).strip() + "\n")
-        if page_headings:
-            return "".join(parts).strip()
+        if page_markers:
+            return "\n".join(parts).strip()
         body = re.sub(r"\n{4,}", "\n\n\n", "\n".join(parts)).strip()
         return f"# {_pdf_title(doc, first_lines, url)}\n\n{body}" if body else ""
     finally:
@@ -628,6 +852,7 @@ async def web_crawl(
                             "url": url,
                         }
 
+                    glyph_loss = _pdf_glyph_report(pdf_md)
                     if harvest and harvest_dest:
                         from tools.harvester import process as harvest_process
                         harvest_result = await harvest_process(
@@ -639,6 +864,8 @@ async def web_crawl(
                             is_html=False,
                         )
                         if harvest_result.get("success"):
+                            if glyph_loss:
+                                harvest_result["pdf_glyph_loss"] = glyph_loss
                             _CRAWL_CACHE.set(cache_key, harvest_result)
                         return harvest_result
 
@@ -655,6 +882,8 @@ async def web_crawl(
                         "content_type": "pdf",
                         "timestamp": time.time(),
                     }
+                    if glyph_loss:
+                        result["pdf_glyph_loss"] = glyph_loss
                     _CRAWL_CACHE.set(cache_key, result)
                     return result
 

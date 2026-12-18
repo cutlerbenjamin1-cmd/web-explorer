@@ -258,7 +258,7 @@ async def _fx_read_pdf(
                  Caller should fall through to the normal page.goto path.
       - dict  -> Handled. Success result or definitive failure.
     """
-    from tools.web_crawler import _is_pdf_url, _pdf_bytes_to_markdown, MAX_PDF_BYTES
+    from tools.web_crawler import _is_pdf_url, _pdf_bytes_to_markdown, _pdf_glyph_report, MAX_PDF_BYTES
 
     if not _is_pdf_url(url):
         return None
@@ -305,6 +305,7 @@ async def _fx_read_pdf(
             "url": url,
         }
 
+    glyph_loss = _pdf_glyph_report(pdf_md)
     if harvest and harvest_dest:
         from tools.harvester import process as harvest_process
         result = await harvest_process(
@@ -315,6 +316,8 @@ async def _fx_read_pdf(
             source_tool="fx",
             is_html=False,
         )
+        if glyph_loss and result.get("success"):
+            result["pdf_glyph_loss"] = glyph_loss
         if close_after:
             await _close_session()
         return result
@@ -333,6 +336,8 @@ async def _fx_read_pdf(
         "source_tool": "fx",
         "_security": UNTRUSTED_REMINDER,
     }
+    if glyph_loss:
+        result["pdf_glyph_loss"] = glyph_loss
     if close_after:
         await _close_session()
     return result
