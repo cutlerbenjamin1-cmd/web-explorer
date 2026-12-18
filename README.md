@@ -37,10 +37,21 @@ action and parameter. What each action does:
   to `d`, `w`, or `m`.
 - `crawl` - fetch one URL and extract readable article text (trafilatura, with a
   BeautifulSoup fallback), including PDFs. `summary=true` (default) returns a
-  short version, `summary=false` the fuller text.
+  short version, `summary=false` the fuller text. `timeout_seconds` (default 15)
+  limits the fetch.
 
 Results are cached for 20 minutes. If a page is behind bot protection, `crawl`
 points you at `fx`.
+
+PDFs (`crawl` and `fx(read)`, with the optional PDF extra) come back as page text
+without running heads, footers and page numbers; the first copy of a repeated
+head or footer stays. Each page starts with a `[p. N]` line. Words hyphenated at
+a line end (with `-` or a soft hyphen) are joined, and word spaces that a font
+stores as a control code read as spaces again. Characters the PDF has no Unicode
+for, often minus, degree or micro signs from a symbol font, show as U+FFFD or as
+private-use code points; the result then carries `pdf_glyph_loss` with their
+counts and, from 5 such characters on (bullets aside), a warning to check numbers
+and units against the PDF.
 
 ### `fx` (optional install)
 
@@ -111,7 +122,9 @@ HTML is converted with BeautifulSoup and markdownify. The converter keeps the
 page's main content and drops menus and sidebars, keeps code blocks verbatim
 with their language, rebuilds tables as markdown tables (or as plain blocks when a
 table is only there for layout), and keeps math as TeX (`$...$` and `$$...$$`).
-A saved PDF gets its title and outline headings instead of one heading per page.
+A saved PDF gets its title and its outline as headings instead of page markers,
+gets the same clean-up as above, and its harvest result carries `pdf_glyph_loss`
+when characters are missing.
 GitHub files and YouTube transcripts are saved as they are.
 
 ## Install
