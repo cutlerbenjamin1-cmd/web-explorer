@@ -1003,7 +1003,7 @@ async def web_crawl(
                             "error": (
                                 f"Page returned {raw_len:,} bytes of HTML but no article content detected "
                                 f"({clean_len} chars of nav/boilerplate only). "
-                                "Likely JS-rendered \u2014 article content is loaded client-side. "
+                                "Likely JS-rendered: article content is loaded client-side. "
                                 "Use fx tool to bypass: fx(action='navigate', url='...') then fx(action='text'). "
                                 "Remember to fx(action='close') when done."
                             ),
@@ -1022,7 +1022,7 @@ async def web_crawl(
                 else:
                     return {
                         "success": False,
-                        "error": "Empty content received — This may be bot protection serving a challenge page. Try the fx tool to bypass: fx(action='navigate', url='...') then fx(action='text'). Remember to fx(action='close') when done."
+                        "error": "Empty content received. This may be bot protection serving a challenge page. Try the fx tool to bypass: fx(action='navigate', url='...') then fx(action='text'). Remember to fx(action='close') when done."
                     }
             else:
                 # Non-200 status code - handle appropriately
@@ -1036,7 +1036,7 @@ async def web_crawl(
                 # Client errors (4xx) or final attempt - return error
                 hint = ""
                 if response.status_code in (403, 401, 429):
-                    hint = " — This may be bot protection (Cloudflare, Datadome, etc). Try the fx tool to bypass: fx(action='navigate', url='...') then fx(action='text'). Remember to fx(action='close') when done."
+                    hint = ". This may be bot protection (Cloudflare, Datadome, etc). Try the fx tool to bypass: fx(action='navigate', url='...') then fx(action='text'). Remember to fx(action='close') when done."
                 return {
                     "success": False,
                     "error": f"HTTP {response.status_code}: Server returned non-success status{hint}"

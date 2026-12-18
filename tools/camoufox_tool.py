@@ -143,7 +143,7 @@ def _ensure_imports():
     CRITICAL: importing camoufox transitively triggers browserforge's
     fingerprint-data check, which calls click.secho('Downloading model
     definition files...') to sys.stdout. In an MCP stdio server stdout IS
-    the JSON-RPC channel — any bytes there corrupt the protocol stream and
+    the JSON-RPC channel: any bytes there corrupt the protocol stream and
     kill the client connection. Redirect both stdout and stderr (Python-
     level AND OS-level fd 1/2) to devnull while the import runs, so nothing
     library code prints can poison the transport.

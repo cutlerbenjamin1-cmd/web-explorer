@@ -58,7 +58,7 @@ from mcp.shared.session import RequestResponder as _RP
 _original_respond = _RP.respond
 async def _safe_respond(self, response):
     if self._completed:
-        log(f"respond() skipped for request {self.request_id} — already completed (race with cancel)")
+        log(f"respond() skipped for request {self.request_id}: already completed (race with cancel)")
         return
     return await _original_respond(self, response)
 _RP.respond = _safe_respond
@@ -67,7 +67,7 @@ async def _safe_cancel(self):
     if hasattr(self, '_cancel_scope'):
         self._cancel_scope.cancel()
     if self._completed:
-        log(f"cancel() skipped for request {self.request_id} — already responded")
+        log(f"cancel() skipped for request {self.request_id}: already responded")
         return
     return await _original_cancel(self)
 _RP.cancel = _safe_cancel
@@ -639,7 +639,7 @@ def _preload_fx_native_deps():
 
 async def main():
     capabilities = server.get_capabilities(NotificationOptions(), {})
-    init = InitializationOptions(server_name="web-explorer", server_version="1.0", capabilities=capabilities)
+    init = InitializationOptions(server_name="web-explorer", server_version="1.3.0", capabilities=capabilities)
     _preload_fx_native_deps()
     log("Starting stdio server...")
     async with stdio_server() as (read_stream, write_stream):
