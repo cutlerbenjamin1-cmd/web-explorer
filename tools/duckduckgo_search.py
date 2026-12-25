@@ -757,6 +757,7 @@ async def web(
     harvest_dest: str = "",
     news: bool = False,
     timelimit: str = "",
+    char_offset: int = 0,
 ) -> Dict[str, Any]:
     """
     Unified web tool. Actions: crawl, search.
@@ -765,7 +766,8 @@ async def web(
         action: Operation to perform (crawl|search)
         url: Target URL (for crawl action)
         query: Search query (for search action)
-        summary: Return summary only (default True). Set False for full page content.
+        summary: Return summary only (default True). Set False for the page text, paged.
+        char_offset: Next page of a crawl (the previous reply's next_char_offset)
         max_depth: Max crawl depth (crawl action, default 3)
         timeout_seconds: Request timeout (crawl action, default 15)
         harvest: If True, save content to disk and return metadata only
@@ -794,6 +796,7 @@ async def web(
             harvest=harvest,
             harvest_dest=harvest_dest,
             summary=summary,
+            char_offset=char_offset,
         )
         if result.get("success"):
             result["_security"] = UNTRUSTED_REMINDER

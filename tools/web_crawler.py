@@ -12,6 +12,7 @@ from html.parser import HTMLParser
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
+from tools.github_fetch import PAGING_FIELDS_CHARS, RESPONSE_BUDGET_CHARS, _fit_text, _json_len
 import tools.rate_limit as rate_limit
 
 logger = logging.getLogger(__name__)
@@ -203,8 +204,7 @@ class TextExtractor(HTMLParser):
 
     def get_text(self):
         text = " ".join(self.text_parts)
-        text = " ".join(text.split())
-        return text[:15000]
+        return " ".join(text.split())
 
 
 # --------------------------------------------------------------
@@ -262,20 +262,25 @@ def _detect_js_challenge(raw_html: str, extracted_text: str) -> Optional[str]:
 # Content extraction (trafilatura primary, TextExtractor fallback)
 # --------------------------------------------------------------
 
-def _extract_content(raw_html: str, url: str = "", summary: bool = True) -> tuple:
-    """Returns (text, extraction_quality: str) where quality is 'good', 'fallback', or 'empty'"""
-    MAX_SUMMARY = 5000
-    MAX_FULL = 15000
+MAX_SUMMARY = 5000
+MAX_FULL = 15000
+
+
+def _head_tail(text: str, limit: Optional[int]) -> str:
+    if limit is None or len(text) <= limit:
+        return text
+    head = int(limit * 0.7)
+    tail = limit - head - 80
+    return text[:head] + f"\n\n[...{len(text) - head - tail:,} chars omitted...]\n\n" + text[-tail:]
+
+
+def _extract_content(raw_html: str, url: str = "", summary: bool = True, cap: bool = True) -> tuple:
+    """Returns (text, extraction_quality: str) where quality is 'good', 'fallback', or 'empty'.
+
+    cap=False returns the whole text; summary then only picks precision over recall.
+    """
     MIN_USEFUL = 200
-
-    def _truncate(text: str, limit: int) -> str:
-        if len(text) <= limit:
-            return text
-        head = int(limit * 0.7)
-        tail = limit - head - 80
-        return text[:head] + f"\n\n[...{len(text) - head - tail:,} chars omitted...]\n\n" + text[-tail:]
-
-    limit = MAX_SUMMARY if summary else MAX_FULL
+    limit = (MAX_SUMMARY if summary else MAX_FULL) if cap else None
     raw_len = len(raw_html)
 
     # Tier 1: trafilatura (article-aware extraction)
@@ -300,7 +305,7 @@ def _extract_content(raw_html: str, url: str = "", summary: bool = True) -> tupl
     traf_len = len(traf_text.strip()) if traf_text else 0
     traf_trustworthy = traf_len > MIN_USEFUL and (raw_len < 10000 or traf_len / raw_len > 0.01)
     if traf_trustworthy:
-        return _truncate(traf_text.strip(), limit), "good"
+        return _head_tail(traf_text.strip(), limit), "good"
 
     # Tier 2: BS4 smart extraction (article/main with noise removal)
     try:
@@ -349,13 +354,13 @@ def _extract_content(raw_html: str, url: str = "", summary: bool = True) -> tupl
         text = re.sub(r' {2,}', ' ', text)
 
         if text and len(text) > MIN_USEFUL:
-            return _truncate(text, limit), "good"
+            return _head_tail(text, limit), "good"
     except Exception:
         pass
 
     # Accept short trafilatura output if it had anything at all
     if traf_text and len(traf_text.strip()) > 50:
-        return _truncate(traf_text.strip(), limit), "fallback"
+        return _head_tail(traf_text.strip(), limit), "fallback"
 
     # Tier 3: TextExtractor (last resort)
     try:
@@ -363,7 +368,7 @@ def _extract_content(raw_html: str, url: str = "", summary: bool = True) -> tupl
         extractor.feed(raw_html)
         text = extractor.get_text()
         if text:
-            return _truncate(text, limit), "fallback"
+            return _head_tail(text, limit), "fallback"
     except Exception:
         pass
     return "", "empty"
@@ -795,6 +800,38 @@ def _get_http_client() -> httpx.AsyncClient:
 # Core crawl logic
 # --------------------------------------------------------------
 
+_SECURITY_NOTE_CHARS = 300  # duckduckgo_search.web adds its _security line after the page is sized
+
+
+def _crawl_response(entry: Dict[str, Any], summary: bool, char_offset: int) -> Dict[str, Any]:
+    """Build the reply from a cached page: a short preview, or the page text from char_offset on."""
+    text = entry["text"]
+    total = len(text)
+    page: Dict[str, Any] = {"success": True, "content_length": total, **entry["meta"]}
+
+    if summary:
+        is_pdf = page.get("content_type") == "pdf"
+        page["content"] = text[:MAX_SUMMARY] if is_pdf else _head_tail(text, MAX_SUMMARY)
+        if total > MAX_SUMMARY:
+            page["note"] = (
+                f"Preview of {total:,} chars. summary=false reads the page in order (follow next_char_offset), "
+                "harvest=True saves all of it to disk."
+            )
+        return page
+
+    if char_offset and char_offset >= total:
+        return {"success": False, "url": page["url"], "error": f"char_offset {char_offset} is past the end: the page has {total} chars."}
+    page["char_offset"] = char_offset
+    budget = RESPONSE_BUDGET_CHARS - _json_len(page) - PAGING_FIELDS_CHARS - _SECURITY_NOTE_CHARS
+    content, end = _fit_text(text, char_offset, budget)
+    if end < total:
+        page["has_more"] = True
+        page["next_char_offset"] = end
+        page["note"] = f"Page continues. Call crawl again with char_offset={end}, or use harvest=True for all of it."
+    page["content"] = content
+    return page
+
+
 async def web_crawl(
     url: str,
     max_depth: int = 3,
@@ -802,6 +839,7 @@ async def web_crawl(
     harvest: bool = False,
     harvest_dest: str = "",
     summary: bool = True,
+    char_offset: int = 0,
 ) -> Dict[str, Any]:
     """
     Web crawler that retrieves a page and embeds cleaned visible text.
@@ -813,7 +851,11 @@ async def web_crawl(
         timeout_seconds: Request timeout
         harvest: If True, save content to disk and return metadata only
         harvest_dest: Subfolder under harvested/ or HARVEST_ROOT (e.g., "docs/")
+        summary: Short preview. False returns the page text in pages that fit one response
+        char_offset: Where the page of text starts (the previous reply's next_char_offset); implies summary=False
     """
+    char_offset = max(int(char_offset or 0), 0)
+    summary = summary and not char_offset
 
     if not isinstance(url, str) or not url.strip():
         return {
@@ -836,13 +878,14 @@ async def web_crawl(
             "error": security_error
         }
 
-    # Check cache first. Key includes harvest flag + dest so a non-harvest
-    # preview never satisfies a harvest call (and vice versa).
-    cache_key = f"{url}|h={1 if harvest else 0}|d={harvest_dest or ''}"
+    # A harvest caches its result, a read caches the whole page text. The two extraction modes give
+    # different text, so summary is part of the key.
+    saving = bool(harvest and harvest_dest)
+    cache_key = f"{url}|d={harvest_dest}" if saving else f"{url}|s={int(summary)}"
     cached = _CRAWL_CACHE.get(cache_key)
     if cached is not None:
-        logger.info(f"[HUMAN] Web crawl cache HIT {url} harvest={bool(harvest)}")
-        return {**cached, "cached": True}
+        logger.info(f"[HUMAN] Web crawl cache HIT {url} harvest={saving}")
+        return {**(cached if saving else _crawl_response(cached, summary, char_offset)), "cached": True}
 
     # New: YouTube detection block
     video_id = extract_youtube_video_id(url)
@@ -931,23 +974,12 @@ async def web_crawl(
                             _CRAWL_CACHE.set(cache_key, harvest_result)
                         return harvest_result
 
-                    # Non-harvest PDF: return truncated body + metadata (don't burn context)
-                    preview_cap = 5000 if summary else 15000
-                    preview = pdf_md[:preview_cap]
-                    if len(pdf_md) > preview_cap:
-                        preview += f"\n\n[...{len(pdf_md) - preview_cap:,} chars omitted. Use harvest=True to save the full PDF to disk.]"
-                    result = {
-                        "success": True,
-                        "url": url,
-                        "content": preview,
-                        "content_length": len(pdf_md),
-                        "content_type": "pdf",
-                        "timestamp": time.time(),
-                    }
+                    meta = {"url": url, "content_type": "pdf", "timestamp": time.time()}
                     if glyph_loss:
-                        result["pdf_glyph_loss"] = glyph_loss
-                    _CRAWL_CACHE.set(cache_key, result)
-                    return result
+                        meta["pdf_glyph_loss"] = glyph_loss
+                    entry = {"text": pdf_md, "meta": meta}
+                    _CRAWL_CACHE.set(cache_key, entry)
+                    return _crawl_response(entry, summary, char_offset)
 
                 raw_content = content_bytes.decode(
                     response.encoding or response.charset or "utf-8",
@@ -978,7 +1010,7 @@ async def web_crawl(
                         return harvest_result
 
                     clean_content, quality = await asyncio.to_thread(
-                        _extract_content, raw_content, url, summary
+                        _extract_content, raw_content, url, summary, False
                     )
 
                     challenge = _detect_js_challenge(raw_content, clean_content)
@@ -1010,15 +1042,9 @@ async def web_crawl(
                             "url": url,
                         }
 
-                    result = {
-                        "success": True,
-                        "url": url,
-                        "content": clean_content,
-                        "content_length": clean_len,
-                        "timestamp": time.time()
-                    }
-                    _CRAWL_CACHE.set(cache_key, result)
-                    return result
+                    entry = {"text": clean_content, "meta": {"url": url, "timestamp": time.time()}}
+                    _CRAWL_CACHE.set(cache_key, entry)
+                    return _crawl_response(entry, summary, char_offset)
                 else:
                     return {
                         "success": False,
