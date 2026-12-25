@@ -10,6 +10,7 @@ Override per-session via load_images=True or stealth=True on first call.
 Actions:
     navigate    - Go to URL
     read        - Navigate + extract clean article text via trafilatura. Auto-closes.
+    reddit      - Search Reddit or read a subreddit, user or post as structured data. Auto-closes.
     click       - Click element by selector
     fill        - Fill text into input (clears first)
     type        - Type text into input (appends)
@@ -389,6 +390,41 @@ async def _fx_read_pdf(
     return result
 
 
+async def _fx_reddit(target: dict[str, Any], harvest_dest: str, timeout_ms: int, request: dict[str, Any]) -> dict[str, Any]:
+    """Load one old.reddit.com page and return it as data (see tools/reddit_pages.py)."""
+    from tools import reddit_pages
+
+    if target["kind"] == "share":
+        await _page.goto(target["url"], wait_until="domcontentloaded", timeout=timeout_ms)
+        target = reddit_pages.build_target(**{**request, "url": _page.url})
+        if target["kind"] == "share":
+            return {"success": False, "url": _page.url, "error": "The share link did not lead to a post."}
+    response = await _page.goto(target["url"], wait_until="domcontentloaded", timeout=timeout_ms)
+    html = await _page.content()
+    problem = reddit_pages.page_problem(_page.url, response.status if response else None, html)
+    if problem:
+        return {"success": False, "url": target["url"], "error": problem}
+
+    if target["kind"] == "post":
+        parsed = await asyncio.to_thread(reddit_pages.parse_post, html)
+        if harvest_dest:
+            from tools.harvester import process as harvest_process
+            return await harvest_process(
+                content=reddit_pages.post_markdown(parsed),
+                url=parsed["post"]["url"],
+                dest=harvest_dest,
+                format="md",
+                source_tool="fx",
+                is_html=False,
+            )
+        reply = reddit_pages.post_reply(target, parsed)
+    else:
+        parse = reddit_pages.parse_search if target["kind"] == "search" else reddit_pages.parse_listing
+        reply = reddit_pages.listing_reply(target, await asyncio.to_thread(parse, html))
+    reply["_security"] = UNTRUSTED_REMINDER
+    return reply
+
+
 async def camoufox_browser(
     action: str,
     url: str = "",
@@ -410,6 +446,11 @@ async def camoufox_browser(
     state: str = "visible",
     cookies: list[dict] | None = None,
     wait_until: str = "domcontentloaded",
+    query: str = "",
+    sort: str = "",
+    timelimit: str = "",
+    limit: int = 0,
+    after: str = "",
     **kwargs,
 ) -> dict[str, Any]:
     """
@@ -421,9 +462,9 @@ async def camoufox_browser(
       - Persistent profile: Cloudflare challenges solve once, cookies survive reboots
 
     Args:
-        action: navigate, read, click, fill, type, screenshot, extract, text,
+        action: navigate, read, reddit, click, fill, type, screenshot, extract, text,
                 wait, press, scroll, evaluate, cookies, add_cookies, close, status
-        url: URL for navigate/read
+        url: URL for navigate/read; for reddit also r/NAME, u/NAME or a post link
         selector: CSS selector (optional for press: without it the focused element gets the key)
         text: Text for fill/type
         script: JavaScript for evaluate; the last expression's value is returned, top-level await allowed
@@ -434,7 +475,7 @@ async def camoufox_browser(
         stealth: Enable humanized cursor (adds up to 1.5s/action). New sessions only.
         load_images: Allow images (needed for screenshots). New sessions only.
         summary: For read, trafilatura summary mode (fast). False = full extraction.
-        close_after: For read, auto-close session after extraction (default: True)
+        close_after: For read and reddit, auto-close session after extraction (default: True)
         harvest: For read, save content to harvested/<harvest_dest>/ (or under
                  HARVEST_ROOT) and return metadata only (saves context tokens).
         harvest_dest: Subfolder under harvested/ (e.g., 'fx/')
@@ -444,6 +485,7 @@ async def camoufox_browser(
         full_page: Full page screenshot
         state: Wait state (visible, hidden, attached, detached)
         cookies: Cookies for add_cookies
+        query/sort/timelimit/limit/after: For reddit, see reddit_pages.build_target
     """
     global _page, _started
 
@@ -467,6 +509,18 @@ async def camoufox_browser(
 
     if action == "close":
         return await _close_session()
+
+    if action == "reddit":
+        from tools import reddit_pages
+        reddit_request = {"url": url, "query": query, "sort": sort, "timelimit": timelimit, "limit": limit, "after": after}
+        try:
+            reddit_target = reddit_pages.build_target(**reddit_request)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
+        if harvest and not harvest_dest:
+            return {"success": False, "error": "harvest needs harvest_dest, a subfolder of harvested/"}
+        if harvest and reddit_target["kind"] not in ("post", "share"):
+            return {"success": False, "error": "harvest saves a post with its comments: pass a post link as url"}
 
     # All other actions require session
     if not _started or not _page:
@@ -554,6 +608,13 @@ async def camoufox_browser(
                 await _close_session()
 
             return result
+
+        elif action == "reddit":
+            try:
+                return await _fx_reddit(reddit_target, harvest_dest if harvest else "", timeout_ms, reddit_request)
+            finally:
+                if close_after:
+                    await _close_session()
 
         # Click
         elif action == "click":

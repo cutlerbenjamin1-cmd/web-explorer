@@ -355,6 +355,7 @@ _TOOL_REGISTRY.register(
     func=duckduckgo_search.web,
     description=(
         "Web search and page fetching. Returns {success, results/content, url}. "
+        "Reddit: fx(action='reddit'), since search here barely covers it and crawl can't open it. "
         "Actions: 'search' (DuckDuckGo, returns title/url/snippet), 'crawl' (fetch page content). "
         "Set news=true for DDG news endpoint (adds date/source fields). "
         "High context cost - prefer harvest=True to save content to disk instead of loading into context. "
@@ -515,15 +516,21 @@ _TOOL_REGISTRY.register(
         "Persistent profile at data/fx_profile/: cookies, localStorage, and solved Cloudflare challenges survive MCP reboots. "
         "Fast defaults: images blocked, humanize off, domcontentloaded wait. "
         "Prefer 'read' for one-shot extraction: it auto-waits for JS challenges (networkidle), runs trafilatura and auto-closes. Supports harvest=True to save content to disk instead of loading into context. "
+        "'reddit' searches Reddit (query) or reads a subreddit, user or post with comments (url) as data, dates in UTC, read-only; one page per call, auto-closes. "
         "Use 'navigate' + explicit actions for multi-step workflows (logged-in flows, form fills, clicks); call 'close' when done. "
         "screenshot returns the image itself, sized to vision limits; tall full_page shots come back as up to 6 top-to-bottom slices. "
-        "Actions: navigate, read, click, fill, type, screenshot, extract, text, wait, press, scroll, evaluate, cookies, add_cookies, close, status."
+        "Actions: navigate, read, reddit, click, fill, type, screenshot, extract, text, wait, press, scroll, evaluate, cookies, add_cookies, close, status."
     ),
     input_schema={
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["navigate", "read", "click", "fill", "type", "screenshot", "extract", "text", "wait", "press", "scroll", "evaluate", "cookies", "add_cookies", "close", "status"], "description": "Browser action to perform"},
-            "url": {"type": "string", "description": "URL for navigate/read action"},
+            "action": {"type": "string", "enum": ["navigate", "read", "reddit", "click", "fill", "type", "screenshot", "extract", "text", "wait", "press", "scroll", "evaluate", "cookies", "add_cookies", "close", "status"], "description": "Browser action to perform"},
+            "url": {"type": "string", "description": "URL for navigate/read action. For reddit: r/NAME, u/NAME (or u/NAME/comments, u/NAME/submitted), or any post or comment link."},
+            "query": {"type": "string", "description": "For reddit: search text (author:NAME, title:WORD, site:HOST work). With url=r/NAME it searches that subreddit only."},
+            "sort": {"type": "string", "description": "For reddit. Search: relevance (default), new, top, comments, hot. Subreddit: hot (default), new, rising, top, controversial. User: new. Post comments: best (default), top, new, controversial, old, qa."},
+            "timelimit": {"type": "string", "description": "For reddit: hour, day, week, month, year or all. Works on searches and on listings sorted by top, controversial or new."},
+            "limit": {"type": "number", "description": "For reddit: results per page (default 25, max 100), or the most comments to return for a post (default: all that fit)."},
+            "after": {"type": "string", "description": "For reddit: next page, the previous reply's next_after with the other arguments unchanged."},
             "selector": {"type": "string", "description": "CSS selector for element actions"},
             "text": {"type": "string", "description": "Text for fill/type actions"},
             "script": {"type": "string", "description": "JavaScript for evaluate action. Returns the last expression's value; top-level await works."},
@@ -535,9 +542,9 @@ _TOOL_REGISTRY.register(
             "stealth": {"type": "boolean", "description": "Enable humanized cursor movement (up to 1.5s/action). Only affects new sessions. Default: false."},
             "load_images": {"type": "boolean", "description": "Allow images to load. Needed for screenshots with visuals. Only affects new sessions. Default: false."},
             "summary": {"type": "boolean", "description": "For read action: trafilatura summary mode (fast, ~5KB cap). False = full extraction (~15KB). Default: true."},
-            "close_after": {"type": "boolean", "description": "For read action: auto-close session after extraction. Default: true."},
-            "harvest": {"type": "boolean", "description": "For read action: convert the page (or PDF) to markdown and save it under harvested/<harvest_dest>/; returns metadata only. Saves context tokens."},
-            "harvest_dest": {"type": "string", "description": "For read action: subfolder under harvested/ (e.g., 'fx/'). Required when harvest=true."},
+            "close_after": {"type": "boolean", "description": "For read and reddit: auto-close session after extraction. Default: true."},
+            "harvest": {"type": "boolean", "description": "For read action, or a post with reddit: convert the page (or PDF) to markdown and save it under harvested/<harvest_dest>/; returns metadata only. Saves context tokens."},
+            "harvest_dest": {"type": "string", "description": "For harvest: subfolder under harvested/ (e.g., 'fx/'). Required when harvest=true."},
             "full_page": {"type": "boolean", "description": "Full page screenshot (default: false)"},
             "state": {"type": "string", "enum": ["visible", "hidden", "attached", "detached"], "description": "Wait state for wait action"},
             "cookies": {"type": "array", "items": {"type": "object"}, "description": "Cookies for add_cookies action"},

@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
 from tools.github_fetch import PAGING_FIELDS_CHARS, RESPONSE_BUDGET_CHARS, _fit_text, _json_len
+from tools.reddit_pages import is_reddit_url
 import tools.rate_limit as rate_limit
 
 logger = logging.getLogger(__name__)
@@ -148,18 +149,6 @@ def _validate_url_security(url: str) -> Optional[str]:
 # --------------------------------------------------------------
 # Minimal additions from Universal Scraper
 # --------------------------------------------------------------
-
-def _modify_reddit_url(url: str) -> str:
-    """
-    Convert reddit urls to old reddit for cleaner static html.
-    """
-    match = re.match(r"^(https?://)(www\.)?(reddit\.com)(.*)$", url, re.IGNORECASE)
-    if match:
-        protocol = match.group(1)
-        path_and_query = match.group(4)
-        return f"{protocol}old.reddit.com{path_and_query}"
-    return url
-
 
 def extract_youtube_video_id(url: str) -> str | None:
     """
@@ -877,7 +866,7 @@ async def web_crawl(
 ) -> Dict[str, Any]:
     """
     Web crawler that retrieves a page and embeds cleaned visible text.
-    Now includes minimal YouTube detection and Reddit normalization.
+    YouTube and Reddit links are refused with a pointer to the tool that can read them.
     
     Args:
         url: Target URL to crawl
@@ -929,8 +918,11 @@ async def web_crawl(
             "error": "This URL is a YouTube link. HTML crawl is not supported. Use a transcript tool instead."
         }
 
-    # New: Reddit normalization
-    url = _modify_reddit_url(url)
+    if is_reddit_url(url):
+        return {
+            "success": False,
+            "error": f"Reddit shows signed-out clients only a login page. Use fx(action='reddit', url='{url}'); it also searches: query='...', sort='new'."
+        }
 
     cooldown = rate_limit.RATE_LIMITS.get("web", (0, 5))[1]
     if cooldown != 0:
