@@ -20,7 +20,7 @@ Two things worth stating up front:
 | Tool | What it does |
 |------|--------------|
 | `web` | DuckDuckGo search and direct page crawl with readable-text extraction. News search too. |
-| `fx` | Anti-detect Firefox (Camoufox) for bot-protected sites (Cloudflare, Datadome, verification walls). Persistent profile keeps cookies and solved challenges across restarts. Optional install, see below. |
+| `fx` | Anti-detect Firefox (Camoufox) for bot-protected sites (Cloudflare, Datadome, verification walls). Also searches and reads Reddit. Persistent profile keeps cookies and solved challenges across restarts. Optional install, see below. |
 | `wiki` | Wikipedia search and full-article fetch. |
 | `wikidata_query` | Wikidata SPARQL queries for structured entity data (people, places, orgs, relationships). |
 | `github` | Fetch files, analyze repo structure, search code, and read or manage issues via the public GitHub API. Code search and issue actions need a free `GITHUB_TOKEN`; file and repo reads do not. |
@@ -37,17 +37,21 @@ action and parameter. What each action does:
   to `d`, `w`, or `m`.
 - `crawl` - fetch one URL and extract readable article text (trafilatura, with a
   BeautifulSoup fallback), including PDFs. `summary=true` (default) returns a
-  short version, `summary=false` the fuller text. `timeout_seconds` (default 15)
-  limits the fetch.
+  short preview. `summary=false` returns the page text in order, about 13,000
+  characters per reply: while `has_more` is true, call again with `char_offset` set
+  to the reply's `next_char_offset`. `content_length` is the length of the whole
+  text. `timeout_seconds` (default 15) limits the fetch.
 
 Results are cached for 20 minutes. If a page is behind bot protection, `crawl`
-points you at `fx`.
+points you at `fx`. It does the same for Reddit links, because Reddit shows
+signed-out clients only a login page.
 
 PDFs (`crawl` and `fx(read)`, with the optional PDF extra) come back as page text
 without running heads, footers and page numbers; the first copy of a repeated
 head or footer stays. Each page starts with a `[p. N]` line. Words hyphenated at
 a line end (with `-` or a soft hyphen) are joined, and word spaces that a font
-stores as a control code read as spaces again. Characters the PDF has no Unicode
+stores as a control code read as spaces again. Unused soft hyphens inside a line
+("Sta-tes", where nothing is printed) are dropped. Characters the PDF has no Unicode
 for, often minus, degree or micro signs from a symbol font, show as U+FFFD or as
 private-use code points; the result then carries `pdf_glyph_loss` with their
 counts and, from 5 such characters on (bullets aside), a warning to check numbers
@@ -59,10 +63,12 @@ A real Camoufox (hardened Firefox) session for sites that block plain fetches.
 
 - `read` - navigate, wait out JS challenges, extract clean text, auto-close. The
   common one-shot case.
-- Step-by-step automation: `navigate`, `click`, `fill`, `type`, `press`,
-  `scroll`, `wait`, `extract` (raw HTML), `text` (body text), `evaluate` (run
-  JavaScript), `screenshot` (element or `full_page`), `cookies` / `add_cookies`,
-  and `close`.
+- `reddit` - search Reddit or read it as structured data, see below.
+- Step-by-step automation: `navigate`, `click`, `fill`, `type`, `press` (to a
+  `selector`, or to the focused element without one), `scroll`, `wait`, `extract`
+  (raw HTML), `text` (body text), `evaluate` (run JavaScript and get the last
+  expression's value; top-level `await` works), `screenshot` (element or
+  `full_page`), `cookies` / `add_cookies`, and `close`.
 - `screenshot` comes back as an actual image (an MCP image block), so the model
   sees the page. It is fitted to vision limits, and a tall `full_page` shot is
   split top to bottom into up to 6 slices so text stays legible. Turn on
@@ -71,6 +77,23 @@ A real Camoufox (hardened Firefox) session for sites that block plain fetches.
 
 Options include `visible` (show the window), `stealth` (humanized cursor), and
 `load_images`. The profile persists to disk; see the note under Safety.
+
+#### `fx(action="reddit")`
+
+Reddit refuses its JSON endpoints and sends signed-out clients to a login page, so
+this loads old.reddit.com pages in the `fx` profile and parses them. Sign in once:
+`fx(action="navigate", url="https://old.reddit.com/login", visible=true)`. It only
+reads, one page per call, and closes the browser afterwards. Dates are UTC.
+
+- `query` searches all of Reddit, or one subreddit with `url="r/NAME"`.
+- `url` alone reads a listing (`r/NAME`, `u/NAME`, `u/NAME/comments`,
+  `u/NAME/submitted`) or a post with its comments (any post or comment link). Comments
+  come in page order with their `depth`; `more_replies` marks the places where
+  Reddit left some out.
+- `sort`, `timelimit` (`hour` to `year`) and `limit` narrow it down. With `sort="new"`
+  a listing stops at the `timelimit`.
+- For the next page, repeat the call with `after` set to the reply's `next_after`.
+- `harvest=True` saves a post with its comments as markdown.
 
 ### `wiki`
 
@@ -244,7 +267,8 @@ export GITHUB_TOKEN=ghp_your_token_here      # macOS / Linux
 ```
 
 No other tool needs an account or key. DuckDuckGo, Wikipedia, Wikidata, and
-YouTube are all used unauthenticated.
+YouTube are all used unauthenticated. The one exception is `fx(action="reddit")`,
+which needs the `fx` browser profile signed in to a Reddit account.
 
 ## Environment variables
 
