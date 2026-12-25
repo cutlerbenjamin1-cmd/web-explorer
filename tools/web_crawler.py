@@ -409,8 +409,9 @@ def _is_pdf_response(response, content_bytes: bytes, url: str) -> bool:
 
 _PDF_LIGATURES = {chr(0xFB00 + i): s for i, s in enumerate(("ff", "fi", "fl", "ffi", "ffl", "st", "st"))}
 _PDF_UNMAPPED = chr(0xFFFD)
-# C0 and C1 controls in PDF text are glyphs with no Unicode map
-_PDF_CONTROL_RE = re.compile(r"[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# C0 and C1 controls in PDF text are glyphs with no Unicode map. NUL is glyph code 0: a hyphen in one font, 'fi' or a big
+# parenthesis in another.
+_PDF_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _PDF_PUA = f"{chr(0xE000)}-{chr(0xF8FF)}{chr(0xF0000)}-{chr(0x10FFFD)}"
 _PDF_PRIVATE_USE_RE = re.compile(f"[{_PDF_PUA}]")
 _PDF_PUA_BULLET_RE = re.compile(rf"(?m)^[ \t]*[{_PDF_PUA}](?=\s|$)")
@@ -493,19 +494,49 @@ def _fitz():
     return pymupdf
 
 
+def _settle_soft_hyphens(line: dict) -> None:
+    """Give the spans of a rawdict line their text, with each soft hyphen inside the line dropped or made a hyphen.
+
+    Layout programs leave a word's unused break points in the text ('en\\u00adshrined'): nothing is drawn, and the
+    next glyph starts where the soft hyphen does. One that moves the next glyph on is a printed hyphen. A soft
+    hyphen at the line's end stays for _pdf_bytes_to_markdown, which knows the next line.
+    """
+    chars = [(c["c"], c["origin"], span["size"]) for span in line["spans"] for c in span["chars"]]
+    last = max((i for i, c in enumerate(chars) if c[0].strip()), default=-1)
+    i = 0
+    for span in line["spans"]:
+        out = []
+        for _ in span.pop("chars"):
+            char, (x, y), size = chars[i]
+            if char == "\u00ad" and i < last:
+                nx, ny = chars[i + 1][1]
+                char = "-" if max(abs(nx - x), abs(ny - y)) > 0.1 * size else ""
+            out.append(char)
+            i += 1
+        span["text"] = "".join(out)
+
+
 def _pdf_read_pages(doc) -> list:
     """Per page: (page number, width, height, lines) with lines in content order as
     (text, baseline y, x0, x1, 'h' horizontal / 'v' vertical / '' other direction).
 
     The line texts joined with newlines are what page.get_text("text") returns, except that
-    a control code found to be a font's word space (_pdf_space_codes) reads as a space.
+    a control code found to be a font's word space (_pdf_space_codes) reads as a space and
+    soft hyphens inside a line are settled (_settle_soft_hyphens).
     """
     fitz = _fitz()
 
     pages = []
     for pno, page in enumerate(doc, 1):
         lines = []
-        for block in page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]:
+        blocks = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]
+        if any("\u00ad" in s["text"] for b in blocks if b.get("type") == 0 for ln in b["lines"] for s in ln["spans"]):
+            # Glyph positions cost several times the time of plain spans, so only pages that need them pay.
+            blocks = page.get_text("rawdict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]
+            for block in blocks:
+                for line in block.get("lines", ()):
+                    _settle_soft_hyphens(line)
+        for block in blocks:
             if block.get("type") != 0:
                 continue
             for line in block["lines"]:
@@ -746,12 +777,15 @@ def _pdf_bytes_to_markdown(content_bytes: bytes, url: str, page_markers: bool = 
             text = unicodedata.normalize("NFC", text)
             for lig, plain in _PDF_LIGATURES.items():
                 text = text.replace(lig, plain)
-            text = text.replace("\x00", "")
             # A control character is a glyph of a symbol font with no Unicode map, often a minus
             # sign or a unit. Mark it; dropping it silently changes numbers.
             text = _PDF_CONTROL_RE.sub(_PDF_UNMAPPED, text)
+            # '-' and a soft hyphen together break a word that keeps its own hyphen: 'spring-' + 'loaded'.
+            text = re.sub(r"-\u00ad[ \xa0]*(?:\n(?=\w))?", "-", text)
             # Join words hyphenated at a line end, with '-' or a soft hyphen. Letters only: '10-\n20' is a range, not '1020'.
             text = re.sub(r"(?<=[a-z])[-\u00ad]\n(?=[a-z])", "", text)
+            # The soft hyphens left end a line. After a letter they are printed; after a space they break no word.
+            text = re.sub(r"(?<=\S)\u00ad", "-", text).replace("\u00ad", "")
             text = re.sub(r"\n{4,}", "\n\n\n", text)
             text = re.sub(r" {3,}", "  ", text)
             text = text.strip()
