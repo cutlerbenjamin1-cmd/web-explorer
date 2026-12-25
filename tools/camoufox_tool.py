@@ -17,9 +17,9 @@ Actions:
     extract     - Get raw HTML
     text        - Get raw body text
     wait        - Wait for element/navigation
-    press       - Press key on element
+    press       - Press key on element, or on the focused element without a selector
     scroll      - Scroll page or element
-    evaluate    - Run JavaScript
+    evaluate    - Run JavaScript (top-level await allowed)
     cookies     - Get cookies
     add_cookies - Add cookies
     close       - Close browser session
@@ -32,6 +32,7 @@ import io
 import logging
 import math
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -241,6 +242,51 @@ async def _close_session() -> dict[str, Any]:
     return {"success": True}
 
 
+async def _js_parses(code: str) -> bool:
+    """Syntax check only: `code` must be an expression that defines functions without calling them."""
+    try:
+        await _page.evaluate(f"void [{code}]")
+        return True
+    except Exception:
+        return False
+
+
+# A line that starts with one of these continues the statement above it.
+_JS_CONTINUES = re.compile(r"\s*(?:[(\[`+\-*/,.<>=&|?:%^]|!=|in\b|instanceof\b)")
+_JS_LAST_SEMICOLON = re.compile(r";(?:\s|//[^\n]*(?:\n|$)|/\*(?:(?!\*/).)*\*/)*$", re.S)  # and comments after it
+_JS_MAX_SPLITS = 200
+
+
+async def _allow_top_level_await(script: str) -> str:
+    """Wrap a script that awaits at top level in an async function that returns its last expression's value.
+
+    The page's own parser decides every step, so nothing runs until the final form is known. A class static
+    block is the no-await test: it rejects a top-level await but takes one inside a nested async function.
+    """
+    if not re.search(r"\bawait\b", script):
+        return script
+    static_block = "function () {{ class A {{ static {{ {}\n }} }} }}"
+    if await _js_parses(static_block.format(script)) or await _js_parses(static_block.format(f"(\n{script}\n)")):
+        return script
+
+    expression = _JS_LAST_SEMICOLON.sub("", script.strip())
+    if await _js_parses(f"async function () {{ return (\n{expression}\n) }}"):
+        return f"(async () => (\n{expression}\n))()"
+
+    splits = [m.end() for m in re.finditer(r"[;\n]", expression)]
+    for cut in reversed(splits[-_JS_MAX_SPLITS:]):
+        head, tail = expression[:cut], expression[cut:]
+        if not tail.strip() or (head.endswith("\n") and _JS_CONTINUES.match(tail)):
+            continue
+        # No newline after head: a cut inside a // comment then swallows the brace and fails to parse.
+        if await _js_parses(f"async function () {{ {head}}}, async function () {{ return (\n{tail}\n) }}"):
+            return f"(async () => {{ {head}\nreturn (\n{tail}\n) }})()"
+
+    if await _js_parses(f"async function () {{ {script}\n }}"):
+        return f"(async () => {{ {script}\n }})()"
+    return script
+
+
 async def _fx_read_pdf(
     url: str,
     harvest: bool,
@@ -378,9 +424,9 @@ async def camoufox_browser(
         action: navigate, read, click, fill, type, screenshot, extract, text,
                 wait, press, scroll, evaluate, cookies, add_cookies, close, status
         url: URL for navigate/read
-        selector: CSS selector
+        selector: CSS selector (optional for press: without it the focused element gets the key)
         text: Text for fill/type
-        script: JavaScript for evaluate
+        script: JavaScript for evaluate; the last expression's value is returned, top-level await allowed
         key: Key for press
         x/y: Scroll amount
         timeout: Action timeout in seconds
@@ -576,10 +622,13 @@ async def camoufox_browser(
 
         # Press key
         elif action == "press":
-            if not selector or not key:
-                return {"success": False, "error": "Selector and key required for press action"}
-            await _page.press(selector, key, timeout=timeout_ms)
-            return {"success": True, "selector": selector, "key": key}
+            if not key:
+                return {"success": False, "error": "Key required for press action"}
+            if selector:
+                await _page.press(selector, key, timeout=timeout_ms)
+            else:
+                await _page.keyboard.press(key)
+            return {"success": True, "selector": selector or "focused element", "key": key}
 
         # Scroll
         elif action == "scroll":
@@ -595,7 +644,7 @@ async def camoufox_browser(
         elif action == "evaluate":
             if not script:
                 return {"success": False, "error": "Script required for evaluate action"}
-            result = await _page.evaluate(script)
+            result = await _page.evaluate(await _allow_top_level_await(script))
             return {"success": True, "result": result}
 
         # Get cookies
