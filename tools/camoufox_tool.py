@@ -36,6 +36,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +289,19 @@ async def _allow_top_level_await(script: str) -> str:
     return script
 
 
+# Publisher PDF links without a .pdf ending: ACM, Wiley, Sage (/doi/pdf/...), MDPI (.../pdf), ScienceDirect (.../pdfft).
+# Kept out of web_crawler._is_pdf_url: the crawler parses whatever sits at such a URL as a PDF, HTML answers included.
+_PUBLISHER_PDF_PATH = re.compile(r"/doi/pdf(?:direct)?/|/pdf(?:ft)?/?$", re.IGNORECASE)
+
+
+async def _shows_pdf() -> bool:
+    """Whether the open document is a PDF. The response header can say text/html for one that pdf.js shows."""
+    try:
+        return await _page.evaluate("document.contentType") == "application/pdf"
+    except Exception:
+        return False  # a challenge page is still navigating
+
+
 async def _fx_read_pdf(
     url: str,
     harvest: bool,
@@ -295,8 +309,9 @@ async def _fx_read_pdf(
     summary: bool,
     timeout_ms: int,
     close_after: bool,
+    force: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """Try to handle `url` as a PDF via page.request.get (bypasses pdf.js).
+    """Try to handle `url` as a PDF via page.request.get (bypasses pdf.js). force skips the URL-shape check.
 
     Uses the live browser context's APIRequest, so any cookies/session state
     the camoufox profile has built up (Cloudflare clearance, paywall auth)
@@ -307,7 +322,7 @@ async def _fx_read_pdf(
     """
     from tools.web_crawler import _is_pdf_url, _pdf_bytes_to_markdown, _pdf_glyph_report, MAX_PDF_BYTES
 
-    if not _is_pdf_url(url):
+    if not (force or _is_pdf_url(url) or _PUBLISHER_PDF_PATH.search(urlsplit(url).path)):
         return None
 
     try:
@@ -565,7 +580,25 @@ async def camoufox_browser(
                 return pdf_result
 
             read_wait = "networkidle" if wait_until == "domcontentloaded" else wait_until
-            response = await _page.goto(url, wait_until=read_wait, timeout=timeout_ms)
+            try:
+                response = await _page.goto(url, wait_until=read_wait, timeout=timeout_ms)
+                is_file = await _shows_pdf()
+            except Exception as e:
+                if "Download is starting" not in str(e):
+                    raise
+                is_file = True
+            if is_file:
+                # The page holds pdf.js or nothing at all here, never the document's text.
+                pdf_result = await _fx_read_pdf(
+                    url=url,
+                    harvest=harvest,
+                    harvest_dest=harvest_dest,
+                    summary=summary,
+                    timeout_ms=timeout_ms,
+                    close_after=close_after,
+                    force=True,
+                )
+                return pdf_result or {"success": False, "error": "The link is a file download, and the file is not a PDF", "url": url}
             final_url = _page.url
             title = await _page.title()
             status = response.status if response else None
