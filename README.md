@@ -57,6 +57,12 @@ private-use code points; the result then carries `pdf_glyph_loss` with their
 counts and, from 5 such characters on (bullets aside), a warning to check numbers
 and units against the PDF.
 
+`fx(read)` goes by what the browser opens, not by the link: PDF links without a
+`.pdf` ending (publishers, university archives) and forced downloads are read as
+PDFs too, and a download that is not a PDF returns an error. Some publishers
+answer 403 when a fresh session asks for a PDF: `navigate` to the article's page
+first, then `read` the PDF link in the same session.
+
 ### `fx` (optional install)
 
 A real Camoufox (hardened Firefox) session for sites that block plain fetches.
