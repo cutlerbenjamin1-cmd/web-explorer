@@ -240,6 +240,11 @@ browser.
 - **Untrusted-content banner.** Everything these tools return is data from
   outside your machine. Each response is tagged as external and untrusted so an
   agent does not treat page content as instructions.
+- **Hidden text filter.** Unicode tag characters (`U+E0000` to `U+E007F`) are
+  invisible to people but readable to a language model, and have been used to
+  plant instructions in web pages. `web`, `fx`, `wiki`, `github` and `youtube`
+  remove them from replies and saved files and say so in the reply. The flags of
+  England, Scotland and Wales use the same characters and are kept.
 - **SSRF protection.** `web(crawl)` refuses private and loopback address ranges,
   so a crawled URL cannot be pointed back at your internal network.
 - **Polite rate limiting.** Per-tool cooldowns space out requests so you do not
