@@ -296,7 +296,8 @@ def _next_after(links, prefix: str = "") -> Optional[str]:
 def parse_post(html: str) -> Dict[str, Any]:
     """A post and its comments in page order, each with its depth."""
     soup = _soup(html)
-    thing = soup.select_one("#siteTable > .thing")
+    # Not "> .thing": a hosted video's post sits two "pinnable" wrappers deeper.
+    thing = soup.select_one("#siteTable .thing")
     if thing is None:
         raise RedditError("No post on this page: Reddit's markup may have changed.")
     post = _post_item(thing)

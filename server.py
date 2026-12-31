@@ -647,7 +647,7 @@ def _preload_fx_native_deps():
 
 async def main():
     capabilities = server.get_capabilities(NotificationOptions(), {})
-    init = InitializationOptions(server_name="web-explorer", server_version="1.5.0", capabilities=capabilities)
+    init = InitializationOptions(server_name="web-explorer", server_version="1.5.1", capabilities=capabilities)
     _preload_fx_native_deps()
     log("Starting stdio server...")
     async with stdio_server() as (read_stream, write_stream):
