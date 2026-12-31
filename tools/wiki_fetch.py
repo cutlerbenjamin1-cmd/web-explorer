@@ -54,6 +54,7 @@ def _get_wiki_client() -> httpx.AsyncClient:
             headers={"User-Agent": "web-explorer/1.0 (+https://github.com/cutlerbenjamin1-cmd/web-explorer)"},
             limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
             timeout=None,  # per-request timeouts set on calls
+            follow_redirects=True,  # a redirect title (USA) answers 307 to its article
         )
     return _wiki_client
 
@@ -155,7 +156,7 @@ async def fetch_rest_html(title: str) -> str:
     if cached_html:
         return cached_html
 
-    encoded = urllib.parse.quote(title)
+    encoded = urllib.parse.quote(title.replace(" ", "_"), safe="")  # AC/DC is one path segment
     url = REST_HTML_URL + encoded
 
     client = _get_wiki_client()
