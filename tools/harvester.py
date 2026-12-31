@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 
+from tools.hidden_text import REMOVED_KEY, strip_hidden_text
+
 logger = logging.getLogger(__name__)
 
 # Base path for harvested content
@@ -1451,6 +1453,8 @@ async def process(
                 # Source code and plain text are saved verbatim (angle brackets are content)
                 title = extract_title(content, "txt")
 
+        output_content, hidden = strip_hidden_text(output_content)
+        title = strip_hidden_text(title or "")[0]
         if not title:
             title = slug.replace("_", " ").title()
 
@@ -1470,7 +1474,7 @@ async def process(
 
         logger.info(f"[HARVEST] Saved {size_bytes} bytes to {output_path}")
 
-        return {
+        result = {
             "success": True,
             "saved_to": str(output_path),
             "title": title,
@@ -1479,6 +1483,9 @@ async def process(
             "source_tool": source_tool,
             "format": format,
         }
+        if hidden:
+            result[REMOVED_KEY] = hidden
+        return result
 
     except Exception as e:
         logger.exception(f"Harvest failed for {url}")

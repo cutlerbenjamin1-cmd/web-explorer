@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+from tools.hidden_text import REMOVED_KEY, count_hidden_in_html, strips_hidden_text
+
 logger = logging.getLogger(__name__)
 
 # Lazy imports
@@ -440,6 +442,7 @@ async def _fx_reddit(target: dict[str, Any], harvest_dest: str, timeout_ms: int,
     return reply
 
 
+@strips_hidden_text
 async def camoufox_browser(
     action: str,
     url: str = "",
@@ -636,6 +639,9 @@ async def camoufox_browser(
                 "content_length": len(clean_content),
                 "_security": UNTRUSTED_REMINDER,
             }
+            hidden = count_hidden_in_html(raw_html)
+            if hidden:
+                result[REMOVED_KEY] = hidden
 
             if close_after:
                 await _close_session()

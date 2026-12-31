@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from tools.hidden_text import strips_hidden_text
+
 try:
     from bs4 import BeautifulSoup
 except ImportError:
@@ -746,6 +748,7 @@ async def duckduckgo_search(query: str, summary: bool = True, news: bool = False
 # CONSOLIDATED WEB TOOL (for MCP token efficiency)
 # =====================================================================================
 
+@strips_hidden_text
 async def web(
     action: str,
     url: str = "",

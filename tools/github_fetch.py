@@ -20,6 +20,8 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
+from tools.hidden_text import strips_hidden_text
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -999,6 +1001,7 @@ def _invalid_repo_ref(owner: str, repo: str) -> Optional[str]:
     return None
 
 
+@strips_hidden_text
 async def github(
     action: str,
     owner: str = "",

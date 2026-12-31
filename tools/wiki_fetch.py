@@ -18,6 +18,8 @@ from typing import Dict, Any, Optional
 
 import httpx
 
+from tools.hidden_text import strips_hidden_text
+
 logger = logging.getLogger(__name__)
 
 # Wikipedia API wrapper (summary fetch)
@@ -352,6 +354,7 @@ async def wiki_page(title: str) -> Dict[str, Any]:
 # CONSOLIDATED WIKI TOOL (for MCP token efficiency)
 # =====================================================================================
 
+@strips_hidden_text
 async def wiki(
     action: str,
     query: str = "",

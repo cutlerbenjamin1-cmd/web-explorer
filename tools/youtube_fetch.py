@@ -26,6 +26,8 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from tools.hidden_text import REMOVED_KEY, strips_hidden_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -533,8 +535,8 @@ def _format_segments(segments: List[Dict[str, Any]], fmt: str) -> Any:
 # HARVEST
 # ============================================================
 
-async def _save_harvest(result: Dict[str, Any], harvest_dest: str) -> Optional[str]:
-    """Write a markdown file under harvested/<dest>/ (or HARVEST_ROOT) for RAG ingestion."""
+async def _save_harvest(result: Dict[str, Any], harvest_dest: str) -> Optional[Dict[str, Any]]:
+    """Write a markdown file under harvested/<dest>/ (or HARVEST_ROOT) for RAG ingestion. Returns the harvester's reply."""
     try:
         from tools.harvester import process as harvest_process
     except Exception as exc:
@@ -595,7 +597,7 @@ async def _save_harvest(result: Dict[str, Any], harvest_dest: str) -> Optional[s
             is_html=False,
         )
         if isinstance(res, dict) and res.get("success"):
-            return res.get("saved_to")
+            return res
         return None
     except Exception as exc:
         logger.warning("harvest process failed: %s", exc)
@@ -903,6 +905,7 @@ def _paginate_transcript(
 # PUBLIC DISPATCHER
 # ============================================================
 
+@strips_hidden_text
 async def youtube(
     action: str,
     url: str = "",
@@ -1009,9 +1012,11 @@ async def youtube(
         }
 
     if result.get("success") and harvest:
-        harvest_path = await _save_harvest(result, harvest_dest)
-        if harvest_path:
-            result["harvested_to"] = harvest_path
+        saved = await _save_harvest(result, harvest_dest)
+        if saved:
+            result["harvested_to"] = saved["saved_to"]
+            if REMOVED_KEY in saved:
+                result[REMOVED_KEY] = saved[REMOVED_KEY]
         # When harvest=True, strip the inline transcript payload to keep the
         # MCP response small. Caller has the file path and can read it.
         t = result.get("transcript")

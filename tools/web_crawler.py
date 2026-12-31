@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
 from tools.github_fetch import PAGING_FIELDS_CHARS, RESPONSE_BUDGET_CHARS, _fit_text, _json_len
+from tools.hidden_text import REMOVED_KEY, count_hidden_in_html
 from tools.reddit_pages import is_reddit_url
 import tools.rate_limit as rate_limit
 
@@ -1069,6 +1070,9 @@ async def web_crawl(
                         }
 
                     entry = {"text": clean_content, "meta": {"url": url, "timestamp": time.time()}}
+                    hidden = count_hidden_in_html(raw_content)
+                    if hidden:
+                        entry["meta"][REMOVED_KEY] = hidden
                     _CRAWL_CACHE.set(cache_key, entry)
                     return _crawl_response(entry, summary, char_offset)
                 else:
